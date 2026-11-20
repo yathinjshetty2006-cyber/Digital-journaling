@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Master user profile document for relational ownership verification without storing PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Represents a user wellness reflection, decision analysis, habit log, or dream entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "Dream",
+            "Gratitude",
+            "SWOT",
+            "Calling",
+            "Decision",
+            "Habit"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "sentiment": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "positive",
+            "neutral",
+            "negative"
+          ]
+        },
+        "moodTags": {
+          "type": "array",
+          "description": "Bounded list of up to 20 mood/tracking tags."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "moodEmoji": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "Whether the reflection entry is starred and pinned for quick access."
+        },
+        "dreamDetails": {
+          "type": "object"
+        },
+        "gratitudeDetails": {
+          "type": "object"
+        },
+        "swotDetails": {
+          "type": "object"
+        },
+        "callingDetails": {
+          "type": "object"
+        },
+        "decisionDetails": {
+          "type": "object"
+        },
+        "habitDetails": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "timestamp",
+        "category",
+        "content",
+        "sentiment",
+        "moodTags",
+        "summary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JournalTemplate": {
+      "title": "JournalTemplate",
+      "description": "Represents a user-configured journal template layout.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "Dream",
+            "Gratitude",
+            "SWOT",
+            "Calling",
+            "Decision",
+            "Habit"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "fields": {
+          "type": "array",
+          "description": "Bounded list of up to 50 template field definitions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "category",
+        "name",
+        "isActive",
+        "fields",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Master user identity document with no PII stored."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/JournalEntry"
+      },
+      "description": "Private user journal entries subcollection."
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": {
+        "$ref": "#/entities/JournalTemplate"
+      },
+      "description": "Private user journal templates subcollection."
+    }
+  }
+}

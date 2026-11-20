@@ -1,0 +1,212 @@
+@import "tailwindcss";
+
+@variant dark (&:where(.dark, .dark *));
+
+:root {
+  --theme-primary: #059669;
+  --theme-primary-hover: #047857;
+  --theme-primary-contrast: #ffffff;
+  --theme-primary-soft: rgba(5, 150, 105, 0.12);
+  --theme-primary-border: rgba(5, 150, 105, 0.3);
+  --theme-accent: #10b981;
+  --theme-accent-soft: rgba(16, 185, 129, 0.12);
+  --theme-bg: #f8fafc;
+  --theme-surface: #ffffff;
+  --theme-surface-muted: #f1f5f9;
+  --theme-surface-glass: rgba(255, 255, 255, 0.86);
+  --theme-border: rgba(15, 23, 42, 0.1);
+  --theme-text: #1e293b;
+  --theme-text-muted: #64748b;
+  --theme-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.08);
+  --font-heading: 'Poppins', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-body: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-size-base: 15px;
+  --letter-spacing-base: 0em;
+  --line-height-base: 1.65;
+}
+
+html {
+  font-size: var(--font-size-base, 15px);
+}
+
+body {
+  font-family: var(--font-body);
+  letter-spacing: var(--letter-spacing-base, 0em);
+  line-height: var(--line-height-base, 1.65);
+  background-color: var(--theme-bg);
+  color: var(--theme-text);
+  transition: background-color 260ms ease, color 200ms ease;
+}
+
+.app-themed-root {
+  isolation: isolate;
+  background-color: var(--theme-bg);
+  color: var(--theme-text);
+  font-family: var(--font-body);
+  letter-spacing: var(--letter-spacing-base, 0em);
+  line-height: var(--line-height-base, 1.65);
+  transition: background-color 260ms ease, color 200ms ease;
+}
+
+.app-themed-root h1,
+.app-themed-root h2,
+.app-themed-root h3,
+.app-themed-root h4,
+.app-themed-root h5,
+.app-themed-root .font-heading,
+[data-theme-preview] h1,
+[data-theme-preview] h2,
+[data-theme-preview] h3,
+[data-theme-preview] h4,
+[data-theme-preview] .font-heading {
+  font-family: var(--font-heading);
+}
+
+.app-themed-root textarea,
+.app-themed-root input:not([type="color"]):not([type="range"]),
+.app-themed-root select,
+.app-themed-root .font-sans,
+.app-themed-root .font-serif:not([data-preserve-font]),
+[data-theme-preview] .theme-preview-body {
+  font-family: var(--font-body);
+  line-height: var(--line-height-base, 1.65);
+  letter-spacing: var(--letter-spacing-base, 0em);
+}
+
+.app-themed-root input[type="range"] {
+  accent-color: var(--theme-primary);
+}
+
+.app-themed-root .font-mono,
+[data-theme-preview] .font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Application-wide surface, text, and primary/accent token integration */
+.app-themed-root[data-theme-active="true"] nav.app-themed-nav {
+  background-color: var(--theme-surface-glass);
+  border-color: var(--theme-border);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .bg-white,
+    .bg-white\/80,
+    .dark\:bg-\[\#0E1017\],
+    .dark\:bg-\[\#0E1017\]\/80,
+    .dark\:bg-\[\#0E1017\]\/90,
+    .bg-\[\#FCFCFD\],
+    .dark\:bg-\[\#0B0D13\],
+    .dark\:bg-\[\#121620\],
+    .dark\:bg-\[\#12151E\]
+  ):not([data-theme-preview] *):not([data-preserve-surface]):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  background-color: var(--theme-surface);
+  border-color: var(--theme-border);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .bg-gray-50,
+    .bg-gray-50\/50,
+    .bg-gray-50\/60,
+    .bg-gray-50\/70,
+    .bg-gray-50\/80,
+    .bg-gray-55,
+    .bg-neutral-50,
+    .bg-neutral-50\/80,
+    .dark\:bg-neutral-900,
+    .dark\:bg-neutral-900\/40,
+    .dark\:bg-neutral-900\/50,
+    .dark\:bg-neutral-900\/60,
+    .dark\:bg-neutral-900\/70,
+    .dark\:bg-neutral-850
+  ):not([data-theme-preview] *):not([data-preserve-surface]):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  background-color: var(--theme-surface-muted);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .text-neutral-900,
+    .text-neutral-800,
+    .text-neutral-700,
+    .dark\:text-neutral-100,
+    .dark\:text-neutral-200,
+    .dark\:text-neutral-300,
+    .dark\:text-white
+  ):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *):not(.bg-emerald-600):not(.bg-emerald-600 *):not(.bg-emerald-500):not(.bg-emerald-500 *) {
+  color: var(--theme-text);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .text-neutral-400,
+    .text-neutral-500,
+    .dark\:text-neutral-400,
+    .dark\:text-neutral-500
+  ):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  color: var(--theme-text-muted);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(.bg-emerald-600, .bg-emerald-500):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  background-color: var(--theme-primary);
+  color: var(--theme-primary-contrast);
+  border-color: var(--theme-primary);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(.bg-emerald-600, .bg-emerald-500):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *):hover {
+  background-color: var(--theme-primary-hover);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .text-emerald-600,
+    .text-emerald-500,
+    .dark\:text-emerald-400,
+    .text-emerald-700,
+    .dark\:text-emerald-300
+  ):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  color: var(--theme-accent);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .border-emerald-500,
+    .border-emerald-500\/30,
+    .border-emerald-300,
+    .border-emerald-200
+  ):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  border-color: var(--theme-primary-border);
+}
+
+.app-themed-root[data-theme-active="true"]
+  :is(
+    .bg-emerald-50,
+    .bg-emerald-50\/60,
+    .bg-emerald-50\/70,
+    .bg-emerald-50\/20,
+    .dark\:bg-emerald-950\/30,
+    .dark\:bg-emerald-950\/20,
+    .dark\:bg-emerald-950\/15
+  ):not([data-theme-preview] *):not([data-preserve-sentiment]):not([data-preserve-sentiment] *) {
+  background-color: var(--theme-primary-soft);
+}
+
+/* Privacy Mode: Blurs sensitive personal reflection until hovered */
+.privacy-mode-active .privacy-sensitive {
+  filter: blur(5px);
+  transition: filter 0.25s ease-in-out;
+}
+.privacy-mode-active .privacy-sensitive:hover {
+  filter: blur(0);
+}
+
+/* Clean horizontal scroll strip without intrusive OS scrollbars */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

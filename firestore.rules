@@ -1,0 +1,297 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Pillar 1 & 11: Master Gate & Relational Existence Verification
+    function hasValidUserMasterGate(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+             get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+             isValidId(data.uid) &&
+             data.uid == userId &&
+             data.uid == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 100 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(cat) {
+      return cat is string &&
+             cat.size() <= 32 &&
+             cat in ['Dream', 'Gratitude', 'SWOT', 'Calling', 'Decision', 'Habit'];
+    }
+
+    function isValidJournalEntry(data, userId) {
+      return data.keys().hasAll([
+               'id',
+               'userId',
+               'timestamp',
+               'category',
+               'content',
+               'sentiment',
+               'moodTags',
+               'summary',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'userId',
+               'timestamp',
+               'category',
+               'content',
+               'sentiment',
+               'moodTags',
+               'summary',
+               'moodEmoji',
+               'favorite',
+               'dreamDetails',
+               'gratitudeDetails',
+               'swotDetails',
+               'callingDetails',
+               'decisionDetails',
+               'habitDetails',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.timestamp is string &&
+             data.timestamp.size() >= 1 &&
+             data.timestamp.size() <= 64 &&
+             isValidCategory(data.category) &&
+             data.content is string &&
+             data.content.size() <= 20000 &&
+             data.sentiment is string &&
+             data.sentiment.size() <= 32 &&
+             data.sentiment in ['positive', 'neutral', 'negative'] &&
+             data.moodTags is list &&
+             data.moodTags.size() <= 20 &&
+             (data.moodTags.size() == 0 || (data.moodTags[0] is string && data.moodTags[0].size() <= 64)) &&
+             data.summary is string &&
+             data.summary.size() <= 2000 &&
+             (!('moodEmoji' in data) || (data.moodEmoji is string && data.moodEmoji.size() <= 16)) &&
+             (!('favorite' in data) || data.favorite is bool) &&
+             (!('dreamDetails' in data) || data.dreamDetails is map) &&
+             (!('gratitudeDetails' in data) || data.gratitudeDetails is map) &&
+             (!('swotDetails' in data) || data.swotDetails is map) &&
+             (!('callingDetails' in data) || data.callingDetails is map) &&
+             (!('decisionDetails' in data) || data.decisionDetails is map) &&
+             (!('habitDetails' in data) || data.habitDetails is map) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidJournalTemplate(data, userId) {
+      return data.keys().hasAll([
+               'id',
+               'userId',
+               'category',
+               'name',
+               'isActive',
+               'fields',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'userId',
+               'category',
+               'name',
+               'isActive',
+               'fields',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidCategory(data.category) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 128 &&
+             data.isActive is bool &&
+             data.fields is list &&
+             data.fields.size() <= 50 &&
+             (data.fields.size() == 0 || data.fields[0] is map) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // 4. User Profile Master Resource (PII-Free)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isVerifiedOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       (
+                         // Action: Update Display Name
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+                       );
+
+      allow delete: if false;
+
+      // 5. Journal Entries Subcollection
+      match /entries/{entryId} {
+        allow get: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidId(entryId) &&
+                      hasValidUserMasterGate(userId);
+
+        // Pillar 8: Query Enforcer (evaluates resource.data, zero get/exists calls, no entryId check)
+        allow list: if isOwner(userId) &&
+                       existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(entryId) &&
+                         incoming().id == entryId &&
+                         isValidJournalEntry(incoming(), userId) &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time &&
+                         hasValidUserMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(entryId) &&
+                         isValidJournalEntry(incoming(), userId) &&
+                         incoming().id == existing().id &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt == request.time &&
+                         (
+                           // Action: Edit Narrative or Emoji (AI fields sentiment/moodTags/summary are protected)
+                           incoming().diff(existing()).affectedKeys().hasOnly(['content', 'moodEmoji', 'updatedAt']) ||
+                           // Action: Toggle Starred / Pinned Favorite State
+                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt']) ||
+                           // Action: Populate AI TL;DR Summary when one is not yet present
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'updatedAt']) &&
+                             (
+                               !('summary' in existing()) ||
+                               existing().summary == '' ||
+                               existing().summary == 'Journal reflection saved.' ||
+                               existing().summary == 'Reflection analyzed and archived.'
+                             ) &&
+                             incoming().summary is string &&
+                             incoming().summary.size() >= 1 &&
+                             incoming().summary.size() <= 2000
+                           ) ||
+                           // Action: Edit Structured Category Details
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'dreamDetails',
+                             'gratitudeDetails',
+                             'swotDetails',
+                             'callingDetails',
+                             'decisionDetails',
+                             'habitDetails',
+                             'updatedAt'
+                           ])
+                         ) &&
+                         hasValidUserMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(entryId) &&
+                         hasValidUserMasterGate(userId);
+      }
+
+      // 6. Journal Templates Subcollection
+      match /templates/{templateId} {
+        allow get: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidId(templateId) &&
+                      hasValidUserMasterGate(userId);
+
+        // Pillar 8: Query Enforcer
+        allow list: if isOwner(userId) &&
+                       existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(templateId) &&
+                         incoming().id == templateId &&
+                         isValidJournalTemplate(incoming(), userId) &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time &&
+                         hasValidUserMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(templateId) &&
+                         isValidJournalTemplate(incoming(), userId) &&
+                         incoming().id == existing().id &&
+                         incoming().userId == existing().userId &&
+                         incoming().category == existing().category &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt == request.time &&
+                         (
+                           // Action: Toggle Template Active State
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt']) ||
+                           // Action: Update Template Structure & Name
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isActive', 'fields', 'updatedAt'])
+                         ) &&
+                         hasValidUserMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(templateId) &&
+                         hasValidUserMasterGate(userId);
+      }
+    }
+  }
+}

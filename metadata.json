@@ -1,0 +1,6 @@
+{
+  "name": "Digital Journaling",
+  "description": "An advanced AI-powered holistic wellness and journaling application featuring a pristine Dream Journal System with 9 sub-categories, lucid/future tracking components, and simplified point-based gratitude tracking.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
