@@ -1,16 +1,27 @@
-import { useEffect, useState, useCallback } from "react";
-import { JournalEntry } from "../types";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { JournalEntry, ReadingSpeed } from "../types";
 import { normalizeTag } from "../entrySearch";
-import { estimateEntryReadingTime, formatRelativeTimestamp } from "../utils";
 import {
+  calculateScrollProgressPercent,
+  estimateEntryReadingTime,
+  formatRelativeTimestamp,
+} from "../utils";
+import {
+  Bookmark,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CircleDot,
   Clock,
   Copy,
   ExternalLink,
+  FileDown,
   Minus,
+  Palette,
+  Printer,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -18,6 +29,7 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
+import { downloadSingleEntryPdf, readPersistedPdfStyleOptions } from "../pdfExport";
 
 interface EntryFullScreenModalProps {
   entry: JournalEntry | null;
@@ -25,6 +37,9 @@ interface EntryFullScreenModalProps {
   onDelete: (id: string) => void;
   onDuplicate: (entry: JournalEntry) => void;
   onToggleFavorite?: (id: string) => void;
+  onToggleReadLater?: (id: string) => void;
+  onToggleReadStatus?: (id: string) => void;
+  onPrint?: (entry: JournalEntry) => void;
   onPrevious?: () => void;
   onNext?: () => void;
   hasPrevious?: boolean;
@@ -34,6 +49,11 @@ interface EntryFullScreenModalProps {
   nowMs?: number;
   selectedTags?: string[];
   onToggleTag?: (tag: string) => void;
+  readingProgress?: number;
+  onReadingProgressChange?: (entryId: string, progressPercent: number) => void;
+  readingSpeed?: ReadingSpeed;
+  onCustomizePdf?: (entry: JournalEntry) => void;
+  onExportDesign?: (entry: JournalEntry) => void;
 }
 
 function buildEntryTitle(entry: JournalEntry): string {
@@ -130,6 +150,9 @@ export default function EntryFullScreenModal({
   onDelete,
   onDuplicate,
   onToggleFavorite,
+  onToggleReadLater,
+  onToggleReadStatus,
+  onPrint,
   onPrevious,
   onNext,
   hasPrevious = false,
@@ -139,14 +162,43 @@ export default function EntryFullScreenModal({
   nowMs,
   selectedTags = [],
   onToggleTag,
+  readingProgress = 0,
+  onReadingProgressChange,
+  readingSpeed = "average",
+  onCustomizePdf,
+  onExportDesign,
 }: EntryFullScreenModalProps) {
   const [copiedRaw, setCopiedRaw] = useState(false);
+  const [exportedPdf, setExportedPdf] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [liveScrollPercent, setLiveScrollPercent] = useState<number>(readingProgress);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   // Reset transient modal action states whenever the displayed entry changes
   useEffect(() => {
     setCopiedRaw(false);
+    setExportedPdf(false);
     setConfirmDelete(false);
+    setLiveScrollPercent(entry?.isRead ? 100 : readingProgress);
+  }, [entry?.id]);
+
+  // Reset scroll to top when switching entries and mark 100% if full content fits without scroll
+  useEffect(() => {
+    if (!entry) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    container.scrollTop = 0;
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (!scrollContainerRef.current) return;
+      const { scrollHeight, clientHeight } = scrollContainerRef.current;
+      if (scrollHeight > 0 && clientHeight > 0 && scrollHeight - clientHeight <= 2) {
+        setLiveScrollPercent(100);
+        onReadingProgressChange?.(entry.id, 100);
+      }
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
   }, [entry?.id]);
 
   // Lock background page scroll while modal is open
@@ -204,6 +256,18 @@ export default function EntryFullScreenModal({
     window.setTimeout(() => setCopiedRaw(false), 2500);
   }, [entry]);
 
+  const handleFullContentScroll = useCallback(() => {
+    if (!entry || !scrollContainerRef.current) return;
+    const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current;
+    const nextPercent = calculateScrollProgressPercent(
+      scrollTop,
+      scrollHeight,
+      clientHeight
+    );
+    setLiveScrollPercent(nextPercent);
+    onReadingProgressChange?.(entry.id, nextPercent);
+  }, [entry, onReadingProgressChange]);
+
   if (!entry) return null;
 
   const formattedDate = new Date(entry.timestamp).toLocaleDateString("en-US", {
@@ -217,7 +281,7 @@ export default function EntryFullScreenModal({
 
   const relativeTimestamp = formatRelativeTimestamp(entry.timestamp, nowMs);
   const title = buildEntryTitle(entry);
-  const readingTime = estimateEntryReadingTime(entry);
+  const readingTime = estimateEntryReadingTime(entry, readingSpeed);
   const wordCount = readingTime.wordCount;
 
   const normalizedSentiment = (entry.sentiment || "neutral") as
@@ -317,6 +381,61 @@ export default function EntryFullScreenModal({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {onToggleReadStatus && (
+              <button
+                type="button"
+                data-testid="fullscreen-mark-read-button"
+                data-preserve-sentiment="true"
+                aria-pressed={Boolean(entry.isRead)}
+                aria-label={entry.isRead ? "Mark as unread" : "Mark as read"}
+                onClick={() => onToggleReadStatus(entry.id)}
+                title={entry.isRead ? "Mark as unread" : "Mark as read"}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  entry.isRead
+                    ? "bg-emerald-50 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 font-semibold"
+                    : "bg-sky-50 dark:bg-sky-950/35 border-sky-300 dark:border-sky-800/70 text-sky-700 dark:text-sky-300 font-semibold"
+                }`}
+              >
+                {entry.isRead ? (
+                  <>
+                    <CircleDot className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Mark as Unread</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Mark as Read</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {onToggleReadLater && (
+              <button
+                type="button"
+                data-testid="fullscreen-read-later-button"
+                data-preserve-sentiment="true"
+                aria-pressed={Boolean(entry.readLater)}
+                aria-label={entry.readLater ? "Remove from Read Later" : "Bookmark for Read Later"}
+                onClick={() => onToggleReadLater(entry.id)}
+                title={entry.readLater ? "Remove from Read Later" : "Bookmark for Read Later"}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  entry.readLater
+                    ? "bg-indigo-50 dark:bg-indigo-950/35 border-indigo-300 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 font-semibold"
+                    : "border-gray-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-50 dark:hover:bg-neutral-900"
+                }`}
+              >
+                <Bookmark
+                  className={`w-3.5 h-3.5 ${
+                    entry.readLater ? "fill-indigo-500 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400" : ""
+                  }`}
+                />
+                <span className="hidden sm:inline">
+                  {entry.readLater ? "Bookmarked" : "Read Later"}
+                </span>
+              </button>
+            )}
+
             {onToggleFavorite && (
               <button
                 type="button"
@@ -362,6 +481,77 @@ export default function EntryFullScreenModal({
                 </>
               )}
             </button>
+
+            {onPrint && (
+              <button
+                type="button"
+                data-testid="fullscreen-print-button"
+                onClick={() => onPrint(entry)}
+                title="Print this reflection entry with full details and summary"
+                aria-label="Print reflection entry"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-gray-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-gray-50 dark:hover:bg-neutral-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Print</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="fullscreen-export-pdf-button"
+              onClick={() => {
+                downloadSingleEntryPdf(entry, {
+                  readingSpeed,
+                  style: readPersistedPdfStyleOptions(),
+                });
+                setExportedPdf(true);
+                window.setTimeout(() => setExportedPdf(false), 1800);
+              }}
+              title="Export this journal reflection as a cleanly formatted PDF document"
+              aria-label="Export reflection entry as PDF"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-gray-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-gray-50 dark:hover:bg-neutral-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {exportedPdf ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  <span className="hidden sm:inline text-emerald-600 dark:text-emerald-400">
+                    PDF Saved
+                  </span>
+                </>
+              ) : (
+                <>
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export PDF</span>
+                </>
+              )}
+            </button>
+
+            {onCustomizePdf && (
+              <button
+                type="button"
+                data-testid="fullscreen-customize-pdf-button"
+                onClick={() => onCustomizePdf(entry)}
+                title="Customize PDF styling options for this entry"
+                aria-label="Customize PDF styling options"
+                className="p-2 rounded-xl border border-gray-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-50 dark:hover:bg-neutral-900 transition-colors cursor-pointer shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            {onExportDesign && (
+              <button
+                type="button"
+                data-testid="fullscreen-export-design-button"
+                onClick={() => onExportDesign(entry)}
+                title="Open Creative Export Studio (PDF, PNG, SVG, HTML, Canva)"
+                aria-label="Export designed journal page"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-gray-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Palette className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Export Design</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -420,12 +610,51 @@ export default function EntryFullScreenModal({
           </div>
         </div>
 
+        {/* Live Scroll Reading Progress Track */}
+        <div
+          aria-hidden="true"
+          data-preserve-sentiment="true"
+          className="h-0.5 w-full shrink-0 bg-gray-100 dark:bg-neutral-900 overflow-hidden"
+        >
+          <div
+            data-testid="fullscreen-reading-progress-bar"
+            className={`h-full transition-[width] duration-150 ease-out ${
+              (entry.isRead ? 100 : liveScrollPercent) >= 100
+                ? "bg-emerald-500 dark:bg-emerald-400"
+                : "bg-sky-500 dark:bg-sky-400"
+            }`}
+            style={{ width: `${entry.isRead ? 100 : liveScrollPercent}%` }}
+          />
+        </div>
+
         {/* Scrollable Editorial Reading Surface */}
-        <div className="flex-1 overflow-y-auto px-6 sm:px-12 md:px-16 py-8 sm:py-10">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleFullContentScroll}
+          data-testid="fullscreen-scroll-container"
+          className="flex-1 overflow-y-auto px-6 sm:px-12 md:px-16 py-8 sm:py-10"
+        >
           <article className="max-w-3xl mx-auto space-y-8 text-left">
             {/* Editorial Metadata & Headline */}
             <header className="space-y-4 border-b border-gray-200/70 dark:border-neutral-800/80 pb-6">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
+                <span
+                  data-testid="fullscreen-read-status-badge"
+                  data-preserve-sentiment="true"
+                  className={`inline-flex items-center gap-1 font-mono font-semibold px-2 py-0.5 rounded-md border text-[11px] ${
+                    entry.isRead
+                      ? "bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300"
+                      : "bg-sky-50 dark:bg-sky-950/45 border-sky-200 dark:border-sky-800/60 text-sky-700 dark:text-sky-300"
+                  }`}
+                >
+                  {entry.isRead ? (
+                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                  ) : (
+                    <CircleDot className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  <span>{entry.isRead ? "Read" : "Unread"}</span>
+                </span>
+                <span aria-hidden="true">·</span>
                 <span className="font-semibold text-neutral-800 dark:text-neutral-200">
                   {entry.category}
                 </span>

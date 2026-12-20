@@ -1,5 +1,6 @@
 import { useState, useMemo } from "react";
-import { JournalEntry } from "../types";
+import { JournalEntry, ReadingSpeed } from "../types";
+import { DEFAULT_DAILY_READING_GOAL_MINUTES } from "../utils";
 import { 
   AreaChart, 
   Area, 
@@ -66,19 +67,31 @@ import {
 } from "../csvExport";
 import DashboardExportSettings from "./DashboardExportSettings";
 import D3MoodPulseChart from "./D3MoodPulseChart";
+import BentoWellnessGoalsCard from "./BentoWellnessGoalsCard";
+import { buildDailySentimentTrends } from "../sentimentTrends";
 
 interface DashboardAnalyticsProps {
   entries: JournalEntry[];
   onGenerateWeeklyReview: () => Promise<void>;
   isGeneratingWeekly: boolean;
   weeklyReviewText: string;
+  dailyWellnessGoal?: number;
+  dailyWellnessGoalFocus?: string;
+  dailyReadingGoalMinutes?: number;
+  readingSpeed?: ReadingSpeed;
+  onUpdateDailyWellnessGoal?: (target: number, focus: string) => void;
 }
 
 export default function DashboardAnalytics({ 
   entries, 
   onGenerateWeeklyReview, 
   isGeneratingWeekly, 
-  weeklyReviewText 
+  weeklyReviewText,
+  dailyWellnessGoal = 1,
+  dailyWellnessGoalFocus = "",
+  dailyReadingGoalMinutes = DEFAULT_DAILY_READING_GOAL_MINUTES,
+  readingSpeed = "average",
+  onUpdateDailyWellnessGoal,
 }: DashboardAnalyticsProps) {
   const [fullscreenChart, setFullscreenChart] = useState<string | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -340,280 +353,11 @@ export default function DashboardAnalytics({
     return calendarDays.find(d => d.dateKey === selectedDateStr) || null;
   }, [selectedDateStr, calendarDays]);
 
-  // 1. Mood Trends: 30-Day Emotional State Line Graph calculation
-  const { moodTrendsData, moodTrendsSummary, sentimentTrendsData, sentimentSummary } = useMemo(() => {
-    const toDateKey = (date: Date) => {
-      const y = date.getFullYear();
-      const m = String(date.getMonth() + 1).padStart(2, "0");
-      const d = String(date.getDate()).padStart(2, "0");
-      return `${y}-${m}-${d}`;
-    };
-
-    const today = new Date();
-
-    if (!hasRealData) {
-      // Realistic 30-day preview emotional trajectory
-      const baseScores = [
-        6.5, 6.8, 7.2, 7.0, 8.2, 8.5, 8.0, 7.5, 6.9, 6.2,
-        5.8, 5.0, 5.9, 7.1, 7.8, 8.4, 8.2, 7.6, 7.0, 6.4,
-        6.0, 6.8, 7.5, 8.3, 8.9, 8.6, 8.1, 7.8, 8.2, 8.5
-      ];
-
-      const demoPoints = [];
-      for (let i = 29; i >= 0; i--) {
-        const d = new Date(today);
-        d.setDate(today.getDate() - i);
-        const dateKey = toDateKey(d);
-        const label = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-        const fullDate = d.toLocaleDateString("en-US", {
-          weekday: "short",
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-        });
-        const score = baseScores[29 - i] || 7.0;
-        const polarity = Number(((score - 5) / 4.5).toFixed(2));
-        const pos = score >= 6.5 ? Math.round(score / 2.5) : 0;
-        const neu = 1;
-        const neg = score < 5.5 ? 1 : 0;
-
-        demoPoints.push({
-          dateKey,
-          label,
-          fullDate,
-          score,
-          polarity,
-          rollingScore: score,
-          rollingPolarity: polarity,
-          positive: pos,
-          neutral: neu,
-          negative: neg,
-          total: pos + neu + neg,
-          hasLog: true,
-          tags: ["#reflective", score >= 7 ? "#happy" : "#tired"],
-        });
-      }
-
-      // Add rolling 3-day average
-      const enrichedDemo = demoPoints.map((pt, idx) => {
-        const slice = demoPoints.slice(Math.max(0, idx - 2), idx + 1);
-        const rollingScore = Number(
-          (slice.reduce((s, p) => s + p.score, 0) / slice.length).toFixed(1)
-        );
-        const rollingPolarity = Number(
-          (slice.reduce((s, p) => s + p.polarity, 0) / slice.length).toFixed(2)
-        );
-        return { ...pt, rollingScore, rollingPolarity };
-      });
-
-      const slicedDemo =
-        moodTrendsTimeframe === "7d"
-          ? enrichedDemo.slice(-7)
-          : enrichedDemo;
-
-      const avgScore = Number(
-        (slicedDemo.reduce((s, p) => s + p.score, 0) / slicedDemo.length).toFixed(1)
-      );
-
-      const summary = {
-        avgScore,
-        netPolarity: 0.52,
-        activeDays: slicedDemo.length,
-        totalDays: slicedDemo.length,
-        dominantMood: "Optimistic & Reflective",
-        peakScore: 8.9,
-        lowestScore: 5.0,
-        positiveCount: 42,
-        neutralCount: 30,
-        negativeCount: 6,
-        isDemo: true,
-      };
-
-      return {
-        moodTrendsData: slicedDemo,
-        moodTrendsSummary: summary,
-        sentimentTrendsData: slicedDemo,
-        sentimentSummary: summary,
-      };
-    }
-
-    // Process real entries
-    const byDate = new Map<string, JournalEntry[]>();
-    for (const entry of entries) {
-      if (!entry.timestamp) continue;
-      const d = new Date(entry.timestamp);
-      if (Number.isNaN(d.getTime())) continue;
-      const key = toDateKey(d);
-      const group = byDate.get(key) || [];
-      group.push(entry);
-      byDate.set(key, group);
-    }
-
-    let dateList: string[] = [];
-
-    if (moodTrendsTimeframe === "30d") {
-      // Exactly the last 30 calendar days
-      for (let i = 29; i >= 0; i--) {
-        const d = new Date(today);
-        d.setDate(today.getDate() - i);
-        dateList.push(toDateKey(d));
-      }
-    } else if (moodTrendsTimeframe === "7d") {
-      // Exactly the last 7 calendar days
-      for (let i = 6; i >= 0; i--) {
-        const d = new Date(today);
-        d.setDate(today.getDate() - i);
-        dateList.push(toDateKey(d));
-      }
-    } else {
-      // All recorded dates
-      const recordedDates = Array.from(byDate.keys()).sort();
-      dateList = recordedDates.length > 0 ? recordedDates : [toDateKey(today)];
-    }
-
-    let totalPositive = 0;
-    let totalNeutral = 0;
-    let totalNegative = 0;
-    let loggedDayCount = 0;
-    let scoreSum = 0;
-    let peakScore = 0;
-    let lowestScore = 10;
-    const moodTagCounts = new Map<string, number>();
-
-    const rawPoints = dateList.map((dateKey) => {
-      const group = byDate.get(dateKey) || [];
-      const hasLog = group.length > 0;
-      let pos = 0;
-      let neu = 0;
-      let neg = 0;
-      const dayTags: string[] = [];
-
-      for (const e of group) {
-        const s = e.sentiment || "neutral";
-        if (s === "positive") pos++;
-        else if (s === "negative") neg++;
-        else neu++;
-
-        for (const tag of e.moodTags || []) {
-          const clean = tag.trim().toLowerCase();
-          if (clean) {
-            dayTags.push(clean);
-            moodTagCounts.set(clean, (moodTagCounts.get(clean) || 0) + 1);
-          }
-        }
-      }
-
-      totalPositive += pos;
-      totalNeutral += neu;
-      totalNegative += neg;
-
-      let score = 5.0;
-      let polarity = 0;
-
-      if (hasLog) {
-        loggedDayCount++;
-        polarity = Number(((pos - neg) / group.length).toFixed(2));
-        score = Number(((pos * 9 + neu * 5 + neg * 2) / group.length).toFixed(1));
-        scoreSum += score;
-        if (score > peakScore) peakScore = score;
-        if (score < lowestScore) lowestScore = score;
-      }
-
-      const [y, m, d] = dateKey.split("-").map(Number);
-      const dateObj = new Date(y, m - 1, d);
-      const label = dateObj.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      });
-      const fullDate = dateObj.toLocaleDateString("en-US", {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      });
-
-      return {
-        dateKey,
-        label,
-        fullDate,
-        polarity,
-        score,
-        hasLog,
-        positive: pos,
-        neutral: neu,
-        negative: neg,
-        total: group.length,
-        tags: Array.from(new Set(dayTags)),
-      };
-    });
-
-    // Add rolling 3-day average
-    const finalData = rawPoints.map((pt, idx) => {
-      const windowSlice = rawPoints
-        .slice(Math.max(0, idx - 2), idx + 1)
-        .filter((p) => p.hasLog);
-
-      const sliceToUse = windowSlice.length > 0 ? windowSlice : [pt];
-      const rollingPolarity = Number(
-        (
-          sliceToUse.reduce((sum, w) => sum + w.polarity, 0) /
-          sliceToUse.length
-        ).toFixed(2)
-      );
-      const rollingScore = Number(
-        (
-          sliceToUse.reduce((sum, w) => sum + w.score, 0) / sliceToUse.length
-        ).toFixed(1)
-      );
-
-      return {
-        ...pt,
-        rollingPolarity,
-        rollingScore,
-      };
-    });
-
-    const avgScore =
-      loggedDayCount > 0 ? Number((scoreSum / loggedDayCount).toFixed(1)) : 5.0;
-    const grandTotal = totalPositive + totalNeutral + totalNegative;
-    const netPolarity =
-      grandTotal > 0
-        ? Number(((totalPositive - totalNegative) / grandTotal).toFixed(2))
-        : 0;
-
-    let dominantMood = "Balanced";
-    if (moodTagCounts.size > 0) {
-      const sortedTags = Array.from(moodTagCounts.entries()).sort(
-        (a, b) => b[1] - a[1]
-      );
-      dominantMood = sortedTags[0][0];
-    } else if (netPolarity > 0.2) {
-      dominantMood = "Positive & Uplifted";
-    } else if (netPolarity < -0.2) {
-      dominantMood = "Reflective & Resetting";
-    }
-
-    const summary = {
-      avgScore,
-      netPolarity,
-      activeDays: loggedDayCount,
-      totalDays: finalData.length,
-      dominantMood,
-      peakScore: loggedDayCount > 0 ? peakScore : 5.0,
-      lowestScore: loggedDayCount > 0 ? lowestScore : 5.0,
-      positiveCount: totalPositive,
-      neutralCount: totalNeutral,
-      negativeCount: totalNegative,
-      isDemo: false,
-    };
-
-    return {
-      moodTrendsData: finalData,
-      moodTrendsSummary: summary,
-      sentimentTrendsData: finalData,
-      sentimentSummary: summary,
-    };
-  }, [entries, hasRealData, moodTrendsTimeframe]);
+  // 1. Sentiment & Mood Trends: 30-Day Daily Average Sentiment Score Line Chart
+  const { points: moodTrendsData, summary: moodTrendsSummary } = useMemo(
+    () => buildDailySentimentTrends(entries, moodTrendsTimeframe),
+    [entries, moodTrendsTimeframe]
+  );
 
   // 2. Life Alignment Radar Scores (Calling index data)
   const alignmentRadarData = useMemo(() => {
@@ -1261,6 +1005,16 @@ export default function DashboardAnalytics({
         ))}
       </div>
 
+      {/* Daily Wellness Goals Circular Progress Indicators */}
+      <BentoWellnessGoalsCard
+        entries={entries}
+        dailyWellnessGoal={dailyWellnessGoal}
+        dailyWellnessGoalFocus={dailyWellnessGoalFocus}
+        dailyReadingGoalMinutes={dailyReadingGoalMinutes}
+        readingSpeed={readingSpeed}
+        onUpdateDailyWellnessGoal={onUpdateDailyWellnessGoal}
+      />
+
       {/* D3 7-Day Mood Intensity Trend & Category Mood Distribution */}
       <D3MoodPulseChart entries={entries} />
 
@@ -1269,30 +1023,43 @@ export default function DashboardAnalytics({
         {/* Left Column: Visual Area charts & Radar alignment matrix */}
         <div className="lg:col-span-8 space-y-6">
           
-          {/* Mood Trends Section: 30-Day Emotional State Line Graph */}
-          <div className="bg-white dark:bg-[#0E1017] p-5 sm:p-6 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs space-y-5 text-left">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100 dark:border-neutral-850">
+          {/* Sentiment & Mood Trends Section: 30-Day Daily Average Sentiment Line Chart */}
+          <div
+            data-testid="bento-sentiment-line-chart-card"
+            className={
+              fullscreenChart === "sentiment"
+                ? "fixed inset-4 sm:inset-8 z-50 bg-white dark:bg-[#0E1017] p-6 sm:p-8 rounded-3xl border border-gray-200 dark:border-neutral-800 shadow-2xl flex flex-col justify-between space-y-5 text-left overflow-y-auto"
+                : "bg-white dark:bg-[#0E1017] p-5 sm:p-6 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs space-y-5 text-left"
+            }
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100 dark:border-neutral-800">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                   <TrendingUp className="w-4 h-4" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-bold text-neutral-800 dark:text-neutral-100 uppercase tracking-wider text-[11px]">
-                      Mood Trends
+                      {moodTrendsTimeframe === "30d"
+                        ? "30-Day Sentiment Score Trend"
+                        : moodTrendsTimeframe === "7d"
+                          ? "7-Day Sentiment Score Trend"
+                          : "All-Time Sentiment Score Trend"}
                     </h3>
+                    <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">·</span>
                     <span
-                      className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                      data-preserve-sentiment="true"
+                      className={`text-[10px] font-mono font-semibold ${
                         !moodTrendsSummary.isDemo
-                          ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-100/50"
-                          : "bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400 border border-amber-100/30"
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-amber-600 dark:text-amber-400"
                       }`}
                     >
                       {!moodTrendsSummary.isDemo ? "Live Journal Data" : "30-Day Trajectory Preview"}
                     </span>
                   </div>
-                  <p className="text-[10px] text-neutral-400 mt-0.5">
-                    Displays your daily emotional state over the last 30 days based on journal entries.
+                  <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                    Tracks daily average sentiment score of journal entries over the last 30 days to visualize emotional progress.
                   </p>
                 </div>
               </div>
@@ -1335,7 +1102,7 @@ export default function DashboardAnalytics({
                   </button>
                 </div>
 
-                {/* Metric Switcher: Emotional State (1..10) vs Polarity (-1..+1) */}
+                {/* Metric Switcher: Sentiment Score (1..10) vs Polarity (-1..+1) */}
                 <div className="flex items-center gap-0.5 bg-gray-50 dark:bg-neutral-900 p-0.5 rounded-lg border border-gray-100 dark:border-neutral-800 text-[10px]">
                   <button
                     type="button"
@@ -1346,7 +1113,7 @@ export default function DashboardAnalytics({
                         : "text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
                     }`}
                   >
-                    Emotional State (1–10)
+                    Score (1–10)
                   </button>
                   <button
                     type="button"
@@ -1360,33 +1127,65 @@ export default function DashboardAnalytics({
                     Polarity (-1..+1)
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFullscreenChart(fullscreenChart === "sentiment" ? null : "sentiment")
+                  }
+                  aria-label={
+                    fullscreenChart === "sentiment"
+                      ? "Exit fullscreen sentiment chart"
+                      : "Expand sentiment chart"
+                  }
+                  title={
+                    fullscreenChart === "sentiment"
+                      ? "Exit fullscreen"
+                      : "Expand chart"
+                  }
+                  className="p-1.5 rounded-lg border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-900 text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-100 transition-colors cursor-pointer"
+                >
+                  {fullscreenChart === "sentiment" ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
               </div>
             </div>
 
-            {/* Unboxed 30-Day Key Indicators */}
+            {/* Unboxed Key Sentiment Indicators */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-1">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-neutral-400 dark:text-neutral-500 block">
-                  {moodTrendsTimeframe === "30d" ? "30-Day Avg Mood" : "Average Mood"}
+                  {moodTrendsTimeframe === "30d" ? "30-Day Avg Score" : "Daily Avg Score"}
                 </span>
-                <div className="flex items-baseline gap-1 mt-0.5 font-mono">
+                <div className="flex items-baseline gap-1 mt-0.5 font-mono tabular-nums">
                   <span className="text-xl font-bold text-neutral-900 dark:text-neutral-100">
                     {sentimentMetricView === "score"
-                      ? `${moodTrendsSummary.avgScore}`
-                      : moodTrendsSummary.netPolarity > 0
-                        ? `+${moodTrendsSummary.netPolarity}`
-                        : `${moodTrendsSummary.netPolarity}`}
+                      ? moodTrendsSummary.avgScore !== null
+                        ? `${moodTrendsSummary.avgScore}`
+                        : "—"
+                      : moodTrendsSummary.activeDays > 0
+                        ? moodTrendsSummary.netPolarity > 0
+                          ? `+${moodTrendsSummary.netPolarity}`
+                          : `${moodTrendsSummary.netPolarity}`
+                        : "—"}
                   </span>
-                  <span className="text-[11px] text-neutral-400">
-                    {sentimentMetricView === "score" ? "/10" : "pol"}
-                  </span>
+                  {moodTrendsSummary.avgScore !== null && (
+                    <span className="text-[11px] text-neutral-400">
+                      {sentimentMetricView === "score" ? "/10" : "pol"}
+                    </span>
+                  )}
                 </div>
                 <span className="text-[9px] text-neutral-400 mt-0.5 block truncate">
-                  {moodTrendsSummary.avgScore >= 7
-                    ? "Consistently elevated"
-                    : moodTrendsSummary.avgScore >= 5
-                      ? "Steady & balanced"
-                      : "Reflective recovery"}
+                  {moodTrendsSummary.avgScore === null
+                    ? "No logs in timeframe"
+                    : moodTrendsSummary.avgScore >= 7
+                      ? "Consistently elevated"
+                      : moodTrendsSummary.avgScore >= 5
+                        ? "Steady & balanced"
+                        : "Reflective recovery"}
                 </span>
               </div>
 
@@ -1394,7 +1193,7 @@ export default function DashboardAnalytics({
                 <span className="text-[10px] uppercase font-bold tracking-widest text-neutral-400 dark:text-neutral-500 block">
                   Active Days
                 </span>
-                <div className="flex items-baseline gap-1 mt-0.5 font-mono">
+                <div className="flex items-baseline gap-1 mt-0.5 font-mono tabular-nums">
                   <span className="text-xl font-bold text-neutral-900 dark:text-neutral-100">
                     {moodTrendsSummary.activeDays}
                   </span>
@@ -1402,27 +1201,40 @@ export default function DashboardAnalytics({
                     /{moodTrendsSummary.totalDays}d
                   </span>
                 </div>
-                <span className="text-[9px] text-neutral-400 mt-0.5 block truncate">
+                <span className="text-[9px] text-neutral-400 mt-0.5 block truncate tabular-nums">
                   {Math.round((moodTrendsSummary.activeDays / Math.max(moodTrendsSummary.totalDays, 1)) * 100)}% consistency
                 </span>
               </div>
 
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-neutral-400 dark:text-neutral-500 block">
-                  Peak Mood Day
+                  Peak Sentiment Day
                 </span>
-                <div className="flex items-baseline gap-1 mt-0.5 font-mono">
-                  <span className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                <div className="flex items-baseline gap-1 mt-0.5 font-mono tabular-nums">
+                  <span
+                    data-preserve-sentiment="true"
+                    className="text-xl font-bold text-emerald-600 dark:text-emerald-400"
+                  >
                     {sentimentMetricView === "score"
-                      ? `${moodTrendsSummary.peakScore}`
-                      : "+0.92"}
+                      ? moodTrendsSummary.peakScore !== null
+                        ? `${moodTrendsSummary.peakScore}`
+                        : "—"
+                      : moodTrendsSummary.peakPolarity !== null
+                        ? moodTrendsSummary.peakPolarity > 0
+                          ? `+${moodTrendsSummary.peakPolarity}`
+                          : `${moodTrendsSummary.peakPolarity}`
+                        : "—"}
                   </span>
-                  <span className="text-[11px] text-neutral-400">
-                    {sentimentMetricView === "score" ? "/10" : "pol"}
-                  </span>
+                  {(sentimentMetricView === "score"
+                    ? moodTrendsSummary.peakScore !== null
+                    : moodTrendsSummary.peakPolarity !== null) && (
+                    <span className="text-[11px] text-neutral-400">
+                      {sentimentMetricView === "score" ? "/10" : "pol"}
+                    </span>
+                  )}
                 </div>
                 <span className="text-[9px] text-neutral-400 mt-0.5 block truncate">
-                  Highest logged state
+                  Highest daily average
                 </span>
               </div>
 
@@ -1432,187 +1244,261 @@ export default function DashboardAnalytics({
                 </span>
                 <div className="mt-0.5">
                   <span className="text-base font-bold text-neutral-900 dark:text-neutral-100 block truncate">
-                    {moodTrendsSummary.dominantMood.startsWith("#") ? moodTrendsSummary.dominantMood : `#${moodTrendsSummary.dominantMood}`}
+                    {moodTrendsSummary.dominantMood.startsWith("#") ||
+                    moodTrendsSummary.dominantMood.includes(" ")
+                      ? moodTrendsSummary.dominantMood
+                      : `#${moodTrendsSummary.dominantMood}`}
                   </span>
                 </div>
-                <span className="text-[9px] text-neutral-400 mt-0.5 block truncate font-mono">
+                <span className="text-[9px] text-neutral-400 mt-0.5 block truncate font-mono tabular-nums">
                   +{moodTrendsSummary.positiveCount} · ={moodTrendsSummary.neutralCount} · -{moodTrendsSummary.negativeCount}
                 </span>
               </div>
             </div>
 
             {/* Recharts LineChart */}
-            <div className="h-64 sm:h-72">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart
-                  data={moodTrendsData}
-                  margin={{ top: 12, right: 14, left: -20, bottom: 4 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="#e5e7eb"
-                    className="dark:stroke-neutral-800"
-                    opacity={0.6}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fontSize: 9 }}
-                    stroke="#888"
-                    tickLine={false}
-                    interval={moodTrendsTimeframe === "30d" ? 2 : 0}
-                  />
-                  <YAxis
-                    domain={sentimentMetricView === "polarity" ? [-1, 1] : [1, 10]}
-                    ticks={
-                      sentimentMetricView === "polarity"
-                        ? [-1, -0.5, 0, 0.5, 1]
-                        : [2, 4, 6, 8, 10]
-                    }
-                    stroke="#888"
-                    tickLine={false}
-                    tick={{ fontSize: 9 }}
-                    tickFormatter={(val: number) => {
-                      if (sentimentMetricView === "polarity") {
-                        if (val === 1) return "+1.0";
-                        if (val === 0) return "0.0";
-                        if (val === -1) return "-1.0";
-                        return val > 0 ? `+${val}` : `${val}`;
+            {!moodTrendsSummary.isDemo && moodTrendsSummary.activeDays === 0 ? (
+              <div className="h-64 sm:h-72 rounded-2xl border border-dashed border-gray-200 dark:border-neutral-800 bg-gray-50/50 dark:bg-neutral-900/40 flex flex-col items-center justify-center p-6 text-center space-y-2">
+                <TrendingUp className="w-5 h-5 text-neutral-400" />
+                <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                  No journal entries recorded in this {moodTrendsTimeframe === "7d" ? "7-day" : "30-day"} window yet.
+                </p>
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 max-w-sm">
+                  Add a reflection today or switch to All Time to plot your historical daily average sentiment score.
+                </p>
+              </div>
+            ) : (
+              <div className={fullscreenChart === "sentiment" ? "flex-1 min-h-[340px]" : "h-64 sm:h-72"}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={moodTrendsData}
+                    margin={{ top: 12, right: 14, left: -20, bottom: 4 }}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="#94a3b8"
+                      strokeOpacity={0.22}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 9 }}
+                      stroke="#888"
+                      tickLine={false}
+                      interval={moodTrendsTimeframe === "30d" ? 2 : 0}
+                    />
+                    <YAxis
+                      domain={sentimentMetricView === "polarity" ? [-1, 1] : [1, 10]}
+                      ticks={
+                        sentimentMetricView === "polarity"
+                          ? [-1, -0.5, 0, 0.5, 1]
+                          : [2, 4, 6, 8, 10]
                       }
-                      return `${val}`;
-                    }}
-                  />
-                  <ReferenceLine
-                    y={sentimentMetricView === "polarity" ? 0 : 5}
-                    stroke="#9CA3AF"
-                    strokeDasharray="4 4"
-                    label={{
-                      value: sentimentMetricView === "polarity" ? "Neutral (0.0)" : "Neutral Baseline (5.0)",
-                      position: "insideTopRight",
-                      fill: "#9CA3AF",
-                      fontSize: 8,
-                    }}
-                  />
-                  <Tooltip
-                    content={({ active, payload, label }: any) => {
-                      if (active && payload && payload.length) {
-                        const data = payload[0].payload;
-                        const scoreVal = data.score ?? 5;
-                        const polarityVal = data.polarity ?? 0;
-                        const isHigh = sentimentMetricView === "score" ? scoreVal >= 7.0 : polarityVal > 0.15;
-                        const isLow = sentimentMetricView === "score" ? scoreVal <= 4.0 : polarityVal < -0.15;
-
-                        const toneLabel = isHigh
-                          ? "Uplifted / High Energy"
-                          : isLow
-                            ? "Reflective / Challenging"
-                            : "Balanced / Steady";
-                        const toneColor = isHigh
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : isLow
-                            ? "text-rose-600 dark:text-rose-400"
-                            : "text-amber-600 dark:text-amber-400";
-
-                        return (
-                          <div className="bg-white dark:bg-[#0E1017] p-3 rounded-xl border border-gray-200 dark:border-neutral-800 shadow-xl text-left space-y-1.5 text-xs min-w-[210px] max-w-[250px]">
-                            <div className="flex items-center justify-between gap-2 border-b border-gray-100 dark:border-neutral-800 pb-1.5">
-                              <span className="font-semibold text-neutral-800 dark:text-neutral-100 text-[11px]">
-                                {data.fullDate || label}
-                              </span>
-                              <span className={`font-mono tabular-nums text-[11px] font-bold ${toneColor}`}>
-                                {sentimentMetricView === "score" ? `${scoreVal}/10` : polarityVal > 0 ? `+${polarityVal}` : polarityVal}
-                              </span>
-                            </div>
-                            <div className="text-[10px] flex justify-between items-center">
-                              <span className="text-neutral-500 dark:text-neutral-400">Emotional State:</span>
-                              <span className={`font-semibold ${toneColor}`}>
-                                {toneLabel}
-                              </span>
-                            </div>
-                            <div className="text-[10px] flex justify-between items-center font-mono tabular-nums">
-                              <span className="text-neutral-500 dark:text-neutral-400">3-Day Trend Avg:</span>
-                              <span className="text-purple-600 dark:text-purple-400 font-semibold">
-                                {sentimentMetricView === "score"
-                                  ? `${data.rollingScore}/10`
-                                  : data.rollingPolarity > 0 ? `+${data.rollingPolarity}` : data.rollingPolarity}
-                              </span>
-                            </div>
-                            {data.tags && data.tags.length > 0 && (
-                              <div className="pt-1 border-t border-gray-100 dark:border-neutral-800/80">
-                                <span className="text-[9px] uppercase font-bold tracking-wider text-neutral-400 block mb-1">
-                                  Mood Tags:
-                                </span>
-                                <div className="flex flex-wrap gap-1">
-                                  {data.tags.map((t: string) => (
-                                    <span key={t} className="text-[9px] font-mono text-neutral-600 dark:text-neutral-300">
-                                      #{t}
+                      stroke="#888"
+                      tickLine={false}
+                      tick={{ fontSize: 9 }}
+                      tickFormatter={(val: number) => {
+                        if (sentimentMetricView === "polarity") {
+                          if (val === 1) return "+1.0";
+                          if (val === 0) return "0.0";
+                          if (val === -1) return "-1.0";
+                          return val > 0 ? `+${val}` : `${val}`;
+                        }
+                        return `${val}`;
+                      }}
+                    />
+                    <ReferenceLine
+                      y={sentimentMetricView === "polarity" ? 0 : 5}
+                      stroke="#9CA3AF"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: sentimentMetricView === "polarity" ? "Neutral (0.0)" : "Neutral Baseline (5.0)",
+                        position: "insideTopRight",
+                        fill: "#9CA3AF",
+                        fontSize: 8,
+                      }}
+                    />
+                    <Tooltip
+                      content={({ active, payload, label }: any) => {
+                        if (active && payload && payload.length) {
+                          const data = payload[0].payload;
+                          if (!data.hasLog) {
+                            return (
+                              <div className="bg-white dark:bg-[#0E1017] p-3 rounded-xl border border-gray-200 dark:border-neutral-800 shadow-xl text-left space-y-1 text-xs min-w-[190px]">
+                                <div className="font-semibold text-neutral-800 dark:text-neutral-100 text-[11px]">
+                                  {data.fullDate || label}
+                                </div>
+                                <p className="text-[10px] text-neutral-500 dark:text-neutral-400">
+                                  No journal entries logged on this day.
+                                </p>
+                                {data.rollingScore !== null && (
+                                  <div className="text-[10px] flex justify-between items-center font-mono tabular-nums pt-1 border-t border-gray-100 dark:border-neutral-800">
+                                    <span className="text-neutral-500 dark:text-neutral-400">3-Day Rolling Avg:</span>
+                                    <span className="text-purple-600 dark:text-purple-400 font-semibold">
+                                      {sentimentMetricView === "score"
+                                        ? `${data.rollingScore}/10`
+                                        : data.rollingPolarity > 0
+                                          ? `+${data.rollingPolarity}`
+                                          : data.rollingPolarity}
                                     </span>
-                                  ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          const scoreVal = data.score ?? 5;
+                          const polarityVal = data.polarity ?? 0;
+                          const isHigh = sentimentMetricView === "score" ? scoreVal >= 7.0 : polarityVal > 0.15;
+                          const isLow = sentimentMetricView === "score" ? scoreVal <= 4.0 : polarityVal < -0.15;
+
+                          const toneLabel = isHigh
+                            ? "Uplifted / Positive"
+                            : isLow
+                              ? "Reflective / Challenging"
+                              : "Balanced / Steady";
+                          const toneColor = isHigh
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : isLow
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-amber-600 dark:text-amber-400";
+
+                          return (
+                            <div
+                              data-preserve-sentiment="true"
+                              className="bg-white dark:bg-[#0E1017] p-3 rounded-xl border border-gray-200 dark:border-neutral-800 shadow-xl text-left space-y-1.5 text-xs min-w-[215px] max-w-[260px]"
+                            >
+                              <div className="flex items-center justify-between gap-2 border-b border-gray-100 dark:border-neutral-800 pb-1.5">
+                                <span className="font-semibold text-neutral-800 dark:text-neutral-100 text-[11px]">
+                                  {data.fullDate || label}
+                                </span>
+                                <span className={`font-mono tabular-nums text-[11px] font-bold ${toneColor}`}>
+                                  {sentimentMetricView === "score"
+                                    ? `${scoreVal}/10`
+                                    : polarityVal > 0
+                                      ? `+${polarityVal}`
+                                      : polarityVal}
+                                </span>
+                              </div>
+                              <div className="text-[10px] flex justify-between items-center">
+                                <span className="text-neutral-500 dark:text-neutral-400">Daily Avg Sentiment:</span>
+                                <span className={`font-semibold ${toneColor}`}>
+                                  {toneLabel}
+                                </span>
+                              </div>
+                              {data.rollingScore !== null && (
+                                <div className="text-[10px] flex justify-between items-center font-mono tabular-nums">
+                                  <span className="text-neutral-500 dark:text-neutral-400">3-Day Trend Avg:</span>
+                                  <span className="text-purple-600 dark:text-purple-400 font-semibold">
+                                    {sentimentMetricView === "score"
+                                      ? `${data.rollingScore}/10`
+                                      : data.rollingPolarity > 0
+                                        ? `+${data.rollingPolarity}`
+                                        : data.rollingPolarity}
+                                  </span>
+                                </div>
+                              )}
+                              {data.tags && data.tags.length > 0 && (
+                                <div className="pt-1 border-t border-gray-100 dark:border-neutral-800/80">
+                                  <span className="text-[9px] uppercase font-bold tracking-wider text-neutral-400 block mb-1">
+                                    Mood Tags:
+                                  </span>
+                                  <div className="flex flex-wrap gap-1">
+                                    {data.tags.map((t: string) => (
+                                      <span key={t} className="text-[9px] font-mono text-neutral-600 dark:text-neutral-300">
+                                        #{t}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              <div className="pt-1 border-t border-gray-100 dark:border-neutral-800/80 flex items-center justify-between text-[10px] text-neutral-500 dark:text-neutral-400">
+                                <span>{data.total} {data.total === 1 ? "entry" : "entries"}</span>
+                                <div className="flex items-center gap-1 font-mono tabular-nums">
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-bold" title="Positive">
+                                    +{data.positive}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="text-neutral-500" title="Neutral">
+                                    ={data.neutral}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="text-rose-600 dark:text-rose-400 font-bold" title="Negative">
+                                    -{data.negative}
+                                  </span>
                                 </div>
                               </div>
-                            )}
-                            <div className="pt-1 border-t border-gray-100 dark:border-neutral-800/80 flex items-center justify-between text-[10px] text-neutral-500 dark:text-neutral-400">
-                              <span>{data.total} {data.total === 1 ? "entry" : "entries"}</span>
-                              <div className="flex items-center gap-1 font-mono tabular-nums">
-                                <span className="text-emerald-600 dark:text-emerald-400 font-bold" title="Positive">
-                                  +{data.positive}
-                                </span>
-                                <span>·</span>
-                                <span className="text-neutral-500" title="Neutral">
-                                  ={data.neutral}
-                                </span>
-                                <span>·</span>
-                                <span className="text-rose-600 dark:text-rose-400 font-bold" title="Negative">
-                                  -{data.negative}
-                                </span>
-                              </div>
                             </div>
-                          </div>
-                        );
+                          );
+                        }
+                        return null;
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey={sentimentMetricView === "polarity" ? "polarity" : "score"}
+                      name={sentimentMetricView === "polarity" ? "Daily Avg Polarity" : "Daily Avg Sentiment Score"}
+                      stroke="var(--theme-primary)"
+                      strokeWidth={2.5}
+                      connectNulls={true}
+                      dot={{ r: 3.5, fill: "var(--theme-primary)", stroke: "var(--theme-surface)", strokeWidth: 1.5 }}
+                      activeDot={{ r: 5.5, fill: "var(--theme-primary)", stroke: "var(--theme-surface)", strokeWidth: 2 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey={
+                        sentimentMetricView === "polarity" ? "rollingPolarity" : "rollingScore"
                       }
-                      return null;
-                    }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey={sentimentMetricView === "polarity" ? "polarity" : "score"}
-                    name={sentimentMetricView === "polarity" ? "Daily Polarity" : "Daily Emotional State"}
-                    stroke="var(--theme-primary)"
-                    strokeWidth={2.5}
-                    connectNulls={true}
-                    dot={{ r: 3, fill: "var(--theme-primary)", stroke: "var(--theme-surface)", strokeWidth: 1.5 }}
-                    activeDot={{ r: 5, fill: "var(--theme-primary)", stroke: "var(--theme-surface)", strokeWidth: 2 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey={
-                      sentimentMetricView === "polarity" ? "rollingPolarity" : "rollingScore"
-                    }
-                    name="3-Day Rolling Average"
-                    stroke="var(--theme-accent)"
-                    strokeWidth={1.8}
-                    strokeDasharray="4 3"
-                    connectNulls={true}
-                    dot={false}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
+                      name="3-Day Rolling Average"
+                      stroke="var(--theme-accent)"
+                      strokeWidth={1.8}
+                      strokeDasharray="4 3"
+                      connectNulls={true}
+                      dot={false}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
 
-            {/* Legend & Polarity Metrics Bar */}
+            {/* Legend & Emotional Progress Summary Bar */}
             <div className="pt-2 border-t border-gray-100 dark:border-neutral-800/80 flex flex-wrap items-center justify-between gap-2 text-[10px]">
               <div className="flex items-center gap-3">
                 <span className="flex items-center gap-1.5 text-neutral-600 dark:text-neutral-400">
                   <span className="w-2.5 h-0.5 rounded-full block" style={{ backgroundColor: "var(--theme-primary)" }}></span>
-                  <span>Daily {sentimentMetricView === "polarity" ? "Polarity" : "Emotional State (1–10)"}</span>
+                  <span>Daily Avg {sentimentMetricView === "polarity" ? "Polarity (-1..+1)" : "Sentiment Score (1–10)"}</span>
                 </span>
                 <span className="flex items-center gap-1.5 text-neutral-600 dark:text-neutral-400">
-                  <span className="w-2.5 h-0.5 bg-purple-500 border-t border-dashed border-purple-500 block"></span>
+                  <span className="w-2.5 h-0.5 rounded-full border-t-2 border-dashed block" style={{ borderColor: "var(--theme-accent)" }}></span>
                   <span>3-Day Rolling Trend</span>
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-                <span>30-Day Net:</span>
+              <div
+                data-preserve-sentiment="true"
+                className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-neutral-500 dark:text-neutral-400"
+              >
+                {moodTrendsSummary.trendDelta !== null && (
+                  <>
+                    <span>
+                      Progress:{" "}
+                      <strong
+                        className={
+                          moodTrendsSummary.trendDelta > 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : moodTrendsSummary.trendDelta < 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-neutral-600 dark:text-neutral-300"
+                        }
+                      >
+                        {moodTrendsSummary.trendDelta > 0
+                          ? `+${moodTrendsSummary.trendDelta}`
+                          : moodTrendsSummary.trendDelta}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                <span>Net:</span>
                 <span
                   className={`font-bold ${
                     moodTrendsSummary.netPolarity > 0.15

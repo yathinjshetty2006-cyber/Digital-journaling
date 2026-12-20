@@ -16,6 +16,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'yathinjshetty2006@gmail.com';
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -45,13 +49,27 @@ service cloud.firestore {
     // 3. Entity Validation Blueprints (Anti-Update-Gap)
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'uid',
+               'displayName',
+               'dailyWellnessGoal',
+               'dailyWellnessGoalFocus',
+               'createdAt',
+               'updatedAt'
+             ]) &&
              isValidId(data.uid) &&
              data.uid == userId &&
              data.uid == request.auth.uid &&
              data.displayName is string &&
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 100 &&
+             (!('dailyWellnessGoal' in data) ||
+               (data.dailyWellnessGoal is int &&
+                data.dailyWellnessGoal >= 1 &&
+                data.dailyWellnessGoal <= 20)) &&
+             (!('dailyWellnessGoalFocus' in data) ||
+               (data.dailyWellnessGoalFocus is string &&
+                data.dailyWellnessGoalFocus.size() <= 80)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -60,6 +78,27 @@ service cloud.firestore {
       return cat is string &&
              cat.size() <= 32 &&
              cat in ['Dream', 'Gratitude', 'SWOT', 'Calling', 'Decision', 'Habit'];
+    }
+
+    function isValidAudioNote(note) {
+      return note == null || (
+        note is map &&
+        note.keys().hasAll(['dataUrl', 'mimeType', 'durationSeconds', 'recordedAt']) &&
+        note.keys().hasOnly(['dataUrl', 'mimeType', 'durationSeconds', 'recordedAt']) &&
+        note.dataUrl is string &&
+        note.dataUrl.size() >= 1 &&
+        note.dataUrl.size() <= 650000 &&
+        note.dataUrl.matches('^data:audio/.*') &&
+        note.mimeType is string &&
+        note.mimeType.size() >= 1 &&
+        note.mimeType.size() <= 64 &&
+        note.durationSeconds is number &&
+        note.durationSeconds >= 0 &&
+        note.durationSeconds <= 120 &&
+        note.recordedAt is string &&
+        note.recordedAt.size() >= 1 &&
+        note.recordedAt.size() <= 64
+      );
     }
 
     function isValidJournalEntry(data, userId) {
@@ -86,6 +125,9 @@ service cloud.firestore {
                'summary',
                'moodEmoji',
                'favorite',
+               'readLater',
+               'isRead',
+               'audioNote',
                'dreamDetails',
                'gratitudeDetails',
                'swotDetails',
@@ -115,6 +157,9 @@ service cloud.firestore {
              data.summary.size() <= 2000 &&
              (!('moodEmoji' in data) || (data.moodEmoji is string && data.moodEmoji.size() <= 16)) &&
              (!('favorite' in data) || data.favorite is bool) &&
+             (!('readLater' in data) || data.readLater is bool) &&
+             (!('isRead' in data) || data.isRead is bool) &&
+             (!('audioNote' in data) || isValidAudioNote(data.audioNote)) &&
              (!('dreamDetails' in data) || data.dreamDetails is map) &&
              (!('gratitudeDetails' in data) || data.gratitudeDetails is map) &&
              (!('swotDetails' in data) || data.swotDetails is map) &&
@@ -162,7 +207,344 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
-    // 4. User Profile Master Resource (PII-Free)
+    function isValidMoodCheckIn(data, userId) {
+      return data.keys().hasAll([
+               'id',
+               'userId',
+               'dateKey',
+               'emotion',
+               'sentiment',
+               'intensity',
+               'recordedAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'userId',
+               'dateKey',
+               'emotion',
+               'sentiment',
+               'intensity',
+               'note',
+               'recordedAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.id == data.dateKey &&
+             data.emotion is string &&
+             data.emotion.size() <= 32 &&
+             data.emotion in ['calm', 'energized', 'hopeful', 'reflective', 'tired', 'stressed'] &&
+             data.sentiment is string &&
+             data.sentiment.size() <= 32 &&
+             data.sentiment in ['positive', 'neutral', 'negative'] &&
+             data.intensity is int &&
+             data.intensity >= 1 &&
+             data.intensity <= 5 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+             data.recordedAt is string &&
+             data.recordedAt.size() >= 1 &&
+             data.recordedAt.size() <= 64 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidMerchantPaymentConfig(data) {
+      return data.keys().hasAll([
+               'id',
+               'planName',
+               'priceInr',
+               'currency',
+               'interval',
+               'payeeName',
+               'upiId',
+               'paymentLinkUrl',
+               'bankLabel',
+               'preferredMethod',
+               'isConfigured',
+               'updatedByUid',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'planName',
+               'priceInr',
+               'currency',
+               'interval',
+               'payeeName',
+               'upiId',
+               'paymentLinkUrl',
+               'bankLabel',
+               'preferredMethod',
+               'isConfigured',
+               'updatedByUid',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.id == 'membership' &&
+             data.planName is string &&
+             data.planName.size() >= 1 &&
+             data.planName.size() <= 64 &&
+             data.priceInr is int &&
+             data.priceInr == 9 &&
+             data.currency == 'INR' &&
+             data.interval == 'month' &&
+             data.payeeName is string &&
+             data.payeeName.size() <= 80 &&
+             data.upiId is string &&
+             data.upiId.size() <= 96 &&
+             data.paymentLinkUrl is string &&
+             data.paymentLinkUrl.size() <= 300 &&
+             (data.paymentLinkUrl == '' || data.paymentLinkUrl.matches('^https://.*')) &&
+             data.bankLabel is string &&
+             data.bankLabel.size() <= 80 &&
+             data.preferredMethod is string &&
+             data.preferredMethod in ['upi', 'payment_link', 'razorpay_key'] &&
+             data.isConfigured is bool &&
+             isValidId(data.updatedByUid) &&
+             data.updatedByUid == request.auth.uid &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerMembership(data, userId) {
+      return data.keys().hasAll([
+               'id',
+               'userId',
+               'planId',
+               'planName',
+               'amountInr',
+               'currency',
+               'interval',
+               'status',
+               'paymentMethodLabel',
+               'startedAt',
+               'renewsAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'userId',
+               'planId',
+               'planName',
+               'amountInr',
+               'currency',
+               'interval',
+               'status',
+               'paymentMethodLabel',
+               'upiTransactionRef',
+               'startedAt',
+               'renewsAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.id == 'current' &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.planId is string &&
+             data.planId in ['free', 'plus_monthly'] &&
+             data.planName is string &&
+             data.planName.size() >= 1 &&
+             data.planName.size() <= 64 &&
+             data.amountInr is int &&
+             (
+               (data.planId == 'free' && data.amountInr == 0) ||
+               (data.planId == 'plus_monthly' && data.amountInr == 9)
+             ) &&
+             data.currency == 'INR' &&
+             data.interval == 'month' &&
+             data.status is string &&
+             data.status in ['free', 'active', 'pending_verification', 'cancelled'] &&
+             data.paymentMethodLabel is string &&
+             data.paymentMethodLabel.size() >= 1 &&
+             data.paymentMethodLabel.size() <= 48 &&
+             (!('upiTransactionRef' in data) ||
+               (data.upiTransactionRef is string &&
+                data.upiTransactionRef.size() <= 64)) &&
+             data.startedAt is string &&
+             data.startedAt.size() <= 64 &&
+             data.renewsAt is string &&
+             data.renewsAt.size() <= 64 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidFontStudioSettings(data, userId) {
+      return data.keys().hasAll([
+               'id',
+               'userId',
+               'defaultFontFamily',
+               'activePresetId',
+               'roles',
+               'design',
+               'savedPresets',
+               'clientUpdatedAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'userId',
+               'defaultFontFamily',
+               'activePresetId',
+               'roles',
+               'design',
+               'savedPresets',
+               'clientUpdatedAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.id is string &&
+             data.id == 'settings' &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.defaultFontFamily is string &&
+             data.defaultFontFamily.size() >= 1 &&
+             data.defaultFontFamily.size() <= 120 &&
+             data.activePresetId is string &&
+             data.activePresetId.size() >= 1 &&
+             data.activePresetId.size() <= 80 &&
+             data.roles is map &&
+             data.roles.keys().size() <= 12 &&
+             data.design is map &&
+             data.design.keys().size() <= 30 &&
+             !('insertedImage' in data.design) &&
+             data.savedPresets is list &&
+             data.savedPresets.size() <= 24 &&
+             data.clientUpdatedAt is string &&
+             data.clientUpdatedAt.size() <= 64 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentReceipt(data, userId) {
+      return data.keys().hasAll([
+               'id',
+               'userId',
+               'invoiceNumber',
+               'planId',
+               'planName',
+               'amountInr',
+               'currency',
+               'status',
+               'paymentMethodLabel',
+               'payeeName',
+               'issuedAt',
+               'periodStart',
+               'periodEnd',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id',
+               'userId',
+               'invoiceNumber',
+               'planId',
+               'planName',
+               'amountInr',
+               'currency',
+               'status',
+               'paymentMethodLabel',
+               'referenceCode',
+               'payeeName',
+               'upiId',
+               'issuedAt',
+               'periodStart',
+               'periodEnd',
+               'note',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.id.size() <= 64 &&
+             isValidId(data.userId) &&
+             data.userId == userId &&
+             data.invoiceNumber is string &&
+             data.invoiceNumber.size() >= 4 &&
+             data.invoiceNumber.size() <= 48 &&
+             data.planId is string &&
+             data.planId in ['free', 'plus_monthly'] &&
+             data.planName is string &&
+             data.planName.size() >= 1 &&
+             data.planName.size() <= 64 &&
+             data.amountInr is int &&
+             data.amountInr >= 0 &&
+             data.amountInr <= 1000 &&
+             data.currency == 'INR' &&
+             data.status is string &&
+             data.status in ['verified', 'pending_verification', 'simulated'] &&
+             data.paymentMethodLabel is string &&
+             data.paymentMethodLabel.size() >= 1 &&
+             data.paymentMethodLabel.size() <= 48 &&
+             (!('referenceCode' in data) ||
+               (data.referenceCode is string &&
+                data.referenceCode.size() <= 64)) &&
+             data.payeeName is string &&
+             data.payeeName.size() >= 1 &&
+             data.payeeName.size() <= 80 &&
+             (!('upiId' in data) ||
+               (data.upiId is string &&
+                data.upiId.size() <= 96)) &&
+             data.issuedAt is string &&
+             data.issuedAt.size() >= 1 &&
+             data.issuedAt.size() <= 64 &&
+             data.periodStart is string &&
+             data.periodStart.size() <= 64 &&
+             data.periodEnd is string &&
+             data.periodEnd.size() <= 64 &&
+             (!('note' in data) ||
+               (data.note is string &&
+                data.note.size() <= 200)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // 4. Membership Plan & Merchant Payment Config (Public Get, Strictly Admin Write, No List)
+    match /appConfig/{configId} {
+      allow get: if configId == 'membership';
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                       configId == 'membership' &&
+                       isValidMerchantPaymentConfig(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+                       configId == 'membership' &&
+                       isValidMerchantPaymentConfig(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'planName',
+                         'priceInr',
+                         'payeeName',
+                         'upiId',
+                         'paymentLinkUrl',
+                         'bankLabel',
+                         'preferredMethod',
+                         'isConfigured',
+                         'updatedByUid',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    // 5. User Profile Master Resource (PII-Free)
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
 
@@ -180,12 +562,22 @@ service cloud.firestore {
                        incoming().updatedAt == request.time &&
                        (
                          // Action: Update Display Name
-                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
+                         // Action: Update Daily Wellness Goal Target / Focus
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dailyWellnessGoal',
+                           'dailyWellnessGoalFocus',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dailyWellnessGoal',
+                           'updatedAt'
+                         ])
                        );
 
       allow delete: if false;
 
-      // 5. Journal Entries Subcollection
+      // 6. Journal Entries Subcollection
       match /entries/{entryId} {
         allow get: if isOwner(userId) &&
                       isValidId(userId) &&
@@ -218,6 +610,12 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'moodEmoji', 'updatedAt']) ||
                            // Action: Toggle Starred / Pinned Favorite State
                            incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt']) ||
+                           // Action: Toggle Read Later Bookmark State
+                           incoming().diff(existing()).affectedKeys().hasOnly(['readLater', 'updatedAt']) ||
+                           // Action: Toggle Read / Unread Status
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']) ||
+                           // Action: Attach, Replace, or Remove Audio Note
+                           incoming().diff(existing()).affectedKeys().hasOnly(['audioNote', 'updatedAt']) ||
                            // Action: Populate AI TL;DR Summary when one is not yet present
                            (
                              incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'updatedAt']) &&
@@ -250,7 +648,7 @@ service cloud.firestore {
                          hasValidUserMasterGate(userId);
       }
 
-      // 6. Journal Templates Subcollection
+      // 7. Journal Templates Subcollection
       match /templates/{templateId} {
         allow get: if isOwner(userId) &&
                       isValidId(userId) &&
@@ -291,6 +689,179 @@ service cloud.firestore {
                          isValidId(userId) &&
                          isValidId(templateId) &&
                          hasValidUserMasterGate(userId);
+      }
+
+      // 8. Daily Mood Check-Ins Subcollection
+      match /moodCheckIns/{checkInId} {
+        allow get: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidId(checkInId) &&
+                      hasValidUserMasterGate(userId);
+
+        // Pillar 8: Query Enforcer
+        allow list: if isOwner(userId) &&
+                       existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(checkInId) &&
+                         incoming().id == checkInId &&
+                         isValidMoodCheckIn(incoming(), userId) &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time &&
+                         hasValidUserMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(checkInId) &&
+                         isValidMoodCheckIn(incoming(), userId) &&
+                         incoming().id == existing().id &&
+                         incoming().userId == existing().userId &&
+                         incoming().dateKey == existing().dateKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt == request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'emotion',
+                           'sentiment',
+                           'intensity',
+                           'note',
+                           'recordedAt',
+                           'updatedAt'
+                         ]) &&
+                         hasValidUserMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(checkInId) &&
+                         hasValidUserMasterGate(userId);
+      }
+
+      // 9. Customer Subscription Membership Subcollection
+      match /memberships/{membershipId} {
+        allow get: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidId(membershipId) &&
+                      hasValidUserMasterGate(userId);
+
+        // Pillar 8: Query Enforcer
+        allow list: if isOwner(userId) &&
+                       existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(membershipId) &&
+                         incoming().id == membershipId &&
+                         isValidCustomerMembership(incoming(), userId) &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time &&
+                         hasValidUserMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(membershipId) &&
+                         isValidCustomerMembership(incoming(), userId) &&
+                         incoming().id == existing().id &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt == request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'planId',
+                           'planName',
+                           'amountInr',
+                           'status',
+                           'paymentMethodLabel',
+                           'upiTransactionRef',
+                           'startedAt',
+                           'renewsAt',
+                           'updatedAt'
+                         ]) &&
+                         hasValidUserMasterGate(userId);
+
+        allow delete: if false;
+      }
+
+      // 10. Font Studio Synced Presets & Settings Subcollection (No Font Binaries)
+      match /fontStudio/{settingsId} {
+        allow get: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidId(settingsId) &&
+                      hasValidUserMasterGate(userId);
+
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(settingsId) &&
+                         settingsId == 'settings' &&
+                         incoming().id == settingsId &&
+                         isValidFontStudioSettings(incoming(), userId) &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time &&
+                         hasValidUserMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(settingsId) &&
+                         settingsId == 'settings' &&
+                         isValidFontStudioSettings(incoming(), userId) &&
+                         incoming().id == existing().id &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt == request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'defaultFontFamily',
+                           'activePresetId',
+                           'roles',
+                           'design',
+                           'savedPresets',
+                           'clientUpdatedAt',
+                           'updatedAt'
+                         ]) &&
+                         hasValidUserMasterGate(userId);
+
+        allow delete: if false;
+      }
+
+      // 11. Customer Payment Receipts & Invoice History Subcollection
+      match /receipts/{receiptId} {
+        allow get: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidId(receiptId) &&
+                      hasValidUserMasterGate(userId);
+
+        // Pillar 8: Query Enforcer (evaluates resource.data, zero get/exists calls)
+        allow list: if isOwner(userId) &&
+                       existing().userId == request.auth.uid;
+
+        // Owners cannot self-issue 'verified' receipts; only 'simulated' or 'pending_verification' allowed on create
+        allow create: if isVerifiedOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(receiptId) &&
+                         incoming().id == receiptId &&
+                         isValidPaymentReceipt(incoming(), userId) &&
+                         incoming().status in ['simulated', 'pending_verification'] &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time &&
+                         hasValidUserMasterGate(userId);
+
+        // Only the verified admin owner can mark a receipt as verified or adjust its verification note
+        allow update: if isAdmin() &&
+                         isValidId(userId) &&
+                         isValidId(receiptId) &&
+                         isValidPaymentReceipt(incoming(), userId) &&
+                         incoming().id == existing().id &&
+                         incoming().userId == existing().userId &&
+                         incoming().invoiceNumber == existing().invoiceNumber &&
+                         incoming().amountInr == existing().amountInr &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt == request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status',
+                           'note',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if false;
       }
     }
   }

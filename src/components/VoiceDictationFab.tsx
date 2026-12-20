@@ -244,7 +244,7 @@ export default function VoiceDictationFab({
   return (
     <>
       {/* Floating Action Button (FAB) Anchor */}
-      <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-2.5 pointer-events-auto">
+      <div className="fixed bottom-24 md:bottom-6 right-4 md:right-6 z-40 flex flex-col items-end gap-2.5 pointer-events-auto">
         {/* Error notification popup if speech recognition encountered an issue */}
         {speechError && (
           <div className="bg-white dark:bg-[#121620] border border-rose-200 dark:border-rose-900/60 p-3 rounded-2xl shadow-xl max-w-xs text-left text-xs animate-in fade-in slide-in-from-bottom-2 duration-200">

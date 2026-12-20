@@ -827,6 +827,65 @@ export function downloadJournalJson(
 }
 
 /**
+ * Builds a formatted JSON payload and filename for exporting an individual journal entry.
+ */
+export function buildSingleEntryJsonExport(
+  entry: JournalEntry,
+  exportedAt: Date = new Date()
+): { filename: string; json: string } {
+  const { dateStr } = formatIsoDateParts(entry.timestamp);
+  const dateSlug = dateStr || toLocalInputDate(exportedAt);
+  const categorySlug = String(entry.category || "entry")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "entry";
+  const shortId = String(entry.id || "item")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 8) || "item";
+  const filename = `journal-entry-${categorySlug}-${dateSlug}-${shortId}.json`;
+
+  const payload = {
+    exportMetadata: {
+      exportedAt: exportedAt.toISOString(),
+      exportType: "SingleEntry",
+      app: "Synergistic Journaling System",
+      version: "1.0.0",
+      entryId: entry.id,
+      category: entry.category,
+    },
+    entry,
+  };
+
+  return {
+    filename,
+    json: JSON.stringify(payload, null, 2),
+  };
+}
+
+/**
+ * Exports a single journal entry as a formatted JSON file to the user's browser download folder.
+ */
+export function downloadSingleEntryJson(entry: JournalEntry): { filename: string } {
+  const { filename, json } = buildSingleEntryJsonExport(entry);
+  const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.setAttribute("download", filename);
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
+
+  return { filename };
+}
+
+/**
  * Convenience helper to export ALL journal entries as a complete CSV archive to the browser download folder.
  */
 export function downloadAllJournalCsv(
@@ -838,4 +897,3 @@ export function downloadAllJournalCsv(
     dateRangePreset: "all",
   });
 }
-

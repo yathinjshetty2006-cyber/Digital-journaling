@@ -113,15 +113,33 @@ export default function DateRangePicker({
   }, [isOpen]);
 
   // Map local YYYY-MM-DD -> count of journal entries on that day for subtle calendar markers
-  const entryCountByDate = useMemo(() => {
+  const { entryCountByDate, latestEntryDateKey } = useMemo(() => {
     const map = new Map<string, number>();
+    let latest: string | null = null;
     for (const entry of entries) {
       const key = parseEntryLocalDateKey(entry.timestamp);
       if (!key) continue;
       map.set(key, (map.get(key) || 0) + 1);
+      if (!latest || key > latest) {
+        latest = key;
+      }
     }
-    return map;
+    return { entryCountByDate: map, latestEntryDateKey: latest };
   }, [entries]);
+
+  const viewMonthPrefix = `${viewMonth.getFullYear()}-${String(
+    viewMonth.getMonth() + 1
+  ).padStart(2, "0")}-`;
+
+  const entriesInViewMonth = useMemo(() => {
+    let total = 0;
+    for (const [dateKey, count] of entryCountByDate.entries()) {
+      if (dateKey.startsWith(viewMonthPrefix)) {
+        total += count;
+      }
+    }
+    return total;
+  }, [entryCountByDate, viewMonthPrefix]);
 
   // Build 42-cell (6-week) monthly calendar grid
   const calendarDays = useMemo(() => {
@@ -227,11 +245,11 @@ export default function DateRangePicker({
   return (
     <div ref={containerRef} className="relative" data-testid="date-range-picker">
       {/* Compact Top Time Frame & Custom Calendar Trigger Strip */}
-      <div className="flex items-center justify-between gap-2 bg-white dark:bg-[#0E1017] rounded-2xl px-2.5 py-2 border border-gray-100 dark:border-neutral-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0E1017] rounded-2xl px-2.5 py-2 border border-gray-100 dark:border-neutral-800/80">
         <div
           role="group"
           aria-label="Quick time frame filters"
-          className="flex items-center gap-1 min-w-0"
+          className="flex flex-wrap items-center gap-1 min-w-0"
         >
           {QUICK_STRIP_PRESETS.map((preset) => {
             const isSelected =
@@ -377,11 +395,29 @@ export default function DateRangePicker({
                       const now = new Date();
                       setViewMonth(new Date(now.getFullYear(), now.getMonth(), 1));
                     }}
-                    className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                    className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Today
                   </button>
                 )}
+                {entriesInViewMonth === 0 &&
+                  latestEntryDateKey &&
+                  !latestEntryDateKey.startsWith(viewMonthPrefix) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsed = parseLocalDateKey(latestEntryDateKey);
+                        if (parsed) {
+                          setViewMonth(
+                            new Date(parsed.getFullYear(), parsed.getMonth(), 1)
+                          );
+                        }
+                      }}
+                      className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Latest
+                    </button>
+                  )}
               </div>
 
               <button
@@ -398,11 +434,16 @@ export default function DateRangePicker({
               </button>
             </div>
 
-            <p className="text-[10px] text-neutral-400 dark:text-neutral-500 text-center">
-              {selectionPhase === "picking-end"
-                ? "Select a second date to complete the range"
-                : "Click a day to filter, or pick two days for a range"}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-400 dark:text-neutral-500 px-0.5">
+              <span className="truncate">
+                {selectionPhase === "picking-end"
+                  ? "Select a second date to complete the range"
+                  : "Click a day or pick two dates for a range"}
+              </span>
+              <span className="font-mono tabular-nums shrink-0">
+                {entriesInViewMonth} {entriesInViewMonth === 1 ? "entry" : "entries"}
+              </span>
+            </div>
 
             {/* Weekday Header */}
             <div className="grid grid-cols-7 gap-0.5 text-center">
@@ -428,7 +469,9 @@ export default function DateRangePicker({
                 const isEnd = Boolean(end && cell.key === end);
                 const isEndpoint = isStart || isEnd;
                 const isInRange = Boolean(
-                  start && end && cell.key > start && cell.key < end
+                  (start && end && cell.key > start && cell.key < end) ||
+                    (start && !end && cell.key > start) ||
+                    (!start && end && cell.key < end)
                 );
                 const isToday = cell.key === todayKey;
 

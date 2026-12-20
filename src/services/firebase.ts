@@ -20,10 +20,44 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   serverTimestamp,
+  deleteField,
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
-import { JournalEntry, JournalTemplate, JournalCategory } from "../types";
+import {
+  CustomerMembership,
+  DailyMoodCheckIn,
+  JournalAudioNote,
+  JournalEntry,
+  JournalTemplate,
+  JournalCategory,
+  MerchantPaymentConfig,
+  PaymentReceipt,
+} from "../types";
+import {
+  normalizeDailyWellnessGoal,
+  normalizeDailyWellnessGoalFocus,
+} from "../utils";
+import {
+  DEFAULT_CUSTOMER_MEMBERSHIP,
+  DEFAULT_MERCHANT_PAYMENT_CONFIG,
+  MEMBERSHIP_CURRENCY,
+  MEMBERSHIP_MONTHLY_PRICE_INR,
+  MEMBERSHIP_PLAN_NAME,
+  normalizeCustomerMembership,
+  normalizeMerchantPaymentConfig,
+  normalizePaymentReceipt,
+} from "../membership";
+import type { CloudFontStudioPayload } from "../fontStudio";
+import {
+  createDailyMoodCheckIn,
+  normalizeMoodCheckInEmotion,
+  normalizeMoodCheckInIntensity,
+  normalizeMoodCheckInNote,
+  sanitizeMoodCheckIn,
+} from "../moodCheckIn";
+import { sanitizeAudioNote } from "../audioNote";
 
 // Blueprint Validation Constants (synced verbatim with firebase-blueprint.json & firestore.rules)
 const ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -107,6 +141,84 @@ export interface WebSocketLike {
 
 let currentConnectionState: FirebaseConnectionState = "unknown";
 let silentWsHandlerInstalled = false;
+let firestoreAssertionTripped = false;
+let reconnectInFlight: Promise<void> | null = null;
+const assertionListeners = new Set<() => void>();
+
+export function isFirestoreHealthy(): boolean {
+  return !firestoreAssertionTripped;
+}
+
+export function resetFirestoreHealthForTest(): void {
+  firestoreAssertionTripped = false;
+  currentConnectionState = "unknown";
+}
+
+export function subscribeFirestoreAssertionFailure(
+  listener: () => void
+): () => void {
+  assertionListeners.add(listener);
+  if (firestoreAssertionTripped) {
+    listener();
+  }
+  return () => {
+    assertionListeners.delete(listener);
+  };
+}
+
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  if (!error) return false;
+  const rawMessage =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : typeof error === "object" &&
+            "message" in error &&
+            typeof (error as { message?: unknown }).message === "string"
+          ? (error as { message: string }).message
+          : String(error);
+  const msg = rawMessage.toLowerCase();
+  return (
+    msg.includes("internal assertion failed") ||
+    msg.includes("(id: ca9)") ||
+    msg.includes("(id: b815)")
+  );
+}
+
+export function markFirestoreAssertionTripped(error?: unknown): void {
+  const firstTrip = !firestoreAssertionTripped;
+  firestoreAssertionTripped = true;
+  currentConnectionState = "offline";
+  if (firstTrip) {
+    console.warn(
+      "[Firebase] Firestore stream entered an unexpected internal state; switching to safe local mode until reload.",
+      error instanceof Error ? error.message.slice(0, 200) : ""
+    );
+    assertionListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // Ignore subscriber cleanup errors
+      }
+    });
+  }
+}
+
+function wrapSafeUnsubscribe(rawUnsubscribe: () => void): () => void {
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    try {
+      rawUnsubscribe();
+    } catch (error) {
+      if (isFirestoreInternalAssertionError(error)) {
+        markFirestoreAssertionTripped(error);
+      }
+    }
+  };
+}
 
 export function isFirebaseDebugMode(): boolean {
   try {
@@ -275,14 +387,29 @@ export function installSilentWebSocketErrorHandler(): void {
   silentWsHandlerInstalled = true;
 
   window.addEventListener("unhandledrejection", (event: PromiseRejectionEvent) => {
+    if (isFirestoreInternalAssertionError(event.reason)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      markFirestoreAssertionTripped(event.reason);
+      return;
+    }
     if (isWebSocketCloseError(event.reason)) {
       handleWebSocketCloseEvent(event, event.reason);
     }
   });
 
   window.addEventListener("error", (event: ErrorEvent) => {
-    if (isWebSocketCloseError(event.error ?? event.message)) {
-      handleWebSocketCloseEvent(event, event.error ?? event.message);
+    const candidate = event.error ?? event.message;
+    if (isFirestoreInternalAssertionError(candidate)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      markFirestoreAssertionTripped(candidate);
+      return;
+    }
+    if (isWebSocketCloseError(candidate)) {
+      handleWebSocketCloseEvent(event, candidate);
     }
   });
 }
@@ -331,21 +458,38 @@ export function isCloudOfflineError(error: unknown): boolean {
 }
 
 export async function reconnectFirestoreNetwork(): Promise<void> {
-  if (!hasHealthyNetworkConnection()) {
+  if (!isFirestoreHealthy() || !hasHealthyNetworkConnection()) {
     return;
   }
-  try {
-    await enableNetwork(db);
-    currentConnectionState = "connected";
-  } catch (error) {
-    if (isWebSocketCloseError(error)) {
-      handleWebSocketCloseEvent(undefined, error);
-      return;
-    }
-    if (isNetworkOrOfflineError(error)) {
-      currentConnectionState = "offline";
-    }
+  // Only re-enable network when explicitly offline; calling enableNetwork() while
+  // streams are already active can race pendingResponses in Firestore watch targets.
+  if (currentConnectionState !== "offline") {
+    return;
   }
+  if (reconnectInFlight) {
+    return reconnectInFlight;
+  }
+  reconnectInFlight = (async () => {
+    try {
+      await enableNetwork(db);
+      currentConnectionState = "connected";
+    } catch (error) {
+      if (isFirestoreInternalAssertionError(error)) {
+        markFirestoreAssertionTripped(error);
+        return;
+      }
+      if (isWebSocketCloseError(error)) {
+        handleWebSocketCloseEvent(undefined, error);
+        return;
+      }
+      if (isNetworkOrOfflineError(error)) {
+        currentConnectionState = "offline";
+      }
+    } finally {
+      reconnectInFlight = null;
+    }
+  })();
+  return reconnectInFlight;
 }
 
 export function handleFirestoreError(
@@ -353,6 +497,12 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreInternalAssertionError(error)) {
+    markFirestoreAssertionTripped(error);
+    throw new CloudOfflineError(
+      "Firestore stream interrupted; continuing in local mode."
+    );
+  }
   if (isWebSocketCloseError(error)) {
     handleWebSocketCloseEvent(undefined, error);
     throw new CloudOfflineError(
@@ -389,13 +539,17 @@ export function handleFirestoreError(
 
 // Validate connection to Firestore on boot
 export async function testConnection() {
-  if (!hasHealthyNetworkConnection()) {
+  if (!isFirestoreHealthy() || !hasHealthyNetworkConnection()) {
     return;
   }
   try {
     await getDocFromServer(doc(db, "test", "connection"));
     currentConnectionState = "connected";
   } catch (error) {
+    if (isFirestoreInternalAssertionError(error)) {
+      markFirestoreAssertionTripped(error);
+      return;
+    }
     if (isWebSocketCloseError(error)) {
       handleWebSocketCloseEvent(undefined, error);
       return;
@@ -480,6 +634,16 @@ function sanitizeEntryPayload(userId: string, entry: JournalEntry) {
   if (typeof entry.favorite === "boolean") {
     base.favorite = entry.favorite;
   }
+  if (typeof entry.readLater === "boolean") {
+    base.readLater = entry.readLater;
+  }
+  if (typeof entry.isRead === "boolean") {
+    base.isRead = entry.isRead;
+  }
+  const safeAudioNote = sanitizeAudioNote(entry.audioNote);
+  if (safeAudioNote) {
+    base.audioNote = safeAudioNote;
+  }
   if (entry.dreamDetails && typeof entry.dreamDetails === "object") {
     base.dreamDetails = stripUndefinedDeep(entry.dreamDetails);
   }
@@ -535,6 +699,9 @@ function sanitizeTemplatePayload(userId: string, template: JournalTemplate) {
 
 // Ensure Master User Profile exists (PII-free: uid, displayName, createdAt, updatedAt)
 export async function ensureUserProfile(user: User): Promise<"ready" | "offline"> {
+  if (!isFirestoreHealthy()) {
+    return "offline";
+  }
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     return "offline";
   }
@@ -587,6 +754,108 @@ export async function ensureUserProfile(user: User): Promise<"ready" | "offline"
   return "ready";
 }
 
+export interface UserProfilePreferences {
+  dailyWellnessGoal?: number;
+  dailyWellnessGoalFocus?: string;
+}
+
+export function subscribeUserProfile(
+  userId: string,
+  onSuccess: (prefs: UserProfilePreferences) => void,
+  onError?: (error: unknown) => void
+) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
+  const userPath = `users/${userId}`;
+  const userRef = doc(db, "users", userId);
+
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      userRef,
+      (docSnap) => {
+        if (!docSnap.exists()) return;
+        const raw = docSnap.data();
+        const prefs: UserProfilePreferences = {};
+        if (typeof raw.dailyWellnessGoal === "number") {
+          prefs.dailyWellnessGoal = normalizeDailyWellnessGoal(
+            raw.dailyWellnessGoal
+          );
+        }
+        if (typeof raw.dailyWellnessGoalFocus === "string") {
+          prefs.dailyWellnessGoalFocus = normalizeDailyWellnessGoalFocus(
+            raw.dailyWellnessGoalFocus
+          );
+        }
+        onSuccess(prefs);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, userPath);
+        } catch (e) {
+          if (onError) onError(e);
+        }
+      }
+    )
+  );
+}
+
+export async function updateUserDailyWellnessGoalInFirestore(
+  userId: string,
+  dailyWellnessGoal: number,
+  dailyWellnessGoalFocus = ""
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const userPath = `users/${userId}`;
+  const userRef = doc(db, "users", userId);
+  const safeGoal = normalizeDailyWellnessGoal(dailyWellnessGoal);
+  const safeFocus = normalizeDailyWellnessGoalFocus(dailyWellnessGoalFocus);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(userRef);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (!exists) {
+    const currentUser = auth.currentUser;
+    const rawName =
+      currentUser?.displayName?.trim() ||
+      currentUser?.email?.split("@")[0]?.trim() ||
+      "Journaler";
+    const displayName =
+      rawName.slice(0, MAX_DISPLAY_NAME_LENGTH) || "Journaler";
+    try {
+      await setDoc(userRef, {
+        uid: userId,
+        displayName,
+        dailyWellnessGoal: safeGoal,
+        dailyWellnessGoalFocus: safeFocus,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, userPath);
+    }
+    return;
+  }
+
+  try {
+    await updateDoc(userRef, {
+      dailyWellnessGoal: safeGoal,
+      dailyWellnessGoalFocus: safeFocus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
 // Authentication Helpers
 export async function signInWithGoogle() {
   const result = await signInWithPopup(auth, googleProvider);
@@ -604,40 +873,46 @@ export function subscribeUserEntries(
   onSuccess: (entries: JournalEntry[]) => void,
   onError?: (error: unknown) => void
 ) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
   const entriesPath = `users/${userId}/entries`;
   const entriesRef = collection(db, "users", userId, "entries");
   const q = query(entriesRef, where("userId", "==", userId));
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: JournalEntry[] = [];
-      snapshot.forEach((docSnap) => {
-        const raw = docSnap.data();
-        const {
-          createdAt: _c,
-          updatedAt: _u,
-          userId: _uid,
-          ...rest
-        } = raw;
-        items.push({
-          ...(rest as JournalEntry),
-          id: docSnap.id,
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: JournalEntry[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data();
+          const {
+            createdAt: _c,
+            updatedAt: _u,
+            userId: _uid,
+            ...rest
+          } = raw;
+          items.push({
+            ...(rest as JournalEntry),
+            id: docSnap.id,
+          });
         });
-      });
-      items.sort(
-        (a, b) =>
-          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-      );
-      onSuccess(items);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, entriesPath);
-      } catch (e) {
-        if (onError) onError(e);
+        items.sort(
+          (a, b) =>
+            new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+        );
+        onSuccess(items);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, entriesPath);
+        } catch (e) {
+          if (onError) onError(e);
+        }
       }
-    }
+    )
   );
 }
 
@@ -645,6 +920,9 @@ export async function saveUserEntryToFirestore(
   userId: string,
   entry: JournalEntry
 ) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
   const { safeId, data } = sanitizeEntryPayload(userId, entry);
   const path = `users/${userId}/entries/${safeId}`;
   const entryRef = doc(db, "users", userId, "entries", safeId);
@@ -691,6 +969,9 @@ export async function updateUserEntryFavoriteInFirestore(
   entry: JournalEntry,
   favorite: boolean
 ) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
   const safeId = sanitizeId(entry.id);
   const path = `users/${userId}/entries/${safeId}`;
   const entryRef = doc(db, "users", userId, "entries", safeId);
@@ -718,11 +999,121 @@ export async function updateUserEntryFavoriteInFirestore(
   }
 }
 
+export async function updateUserEntryReadLaterInFirestore(
+  userId: string,
+  entry: JournalEntry,
+  readLater: boolean
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const safeId = sanitizeId(entry.id);
+  const path = `users/${userId}/entries/${safeId}`;
+  const entryRef = doc(db, "users", userId, "entries", safeId);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(entryRef);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    await saveUserEntryToFirestore(userId, { ...entry, readLater });
+    return;
+  }
+
+  try {
+    await updateDoc(entryRef, {
+      readLater: Boolean(readLater),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserEntryReadStatusInFirestore(
+  userId: string,
+  entry: JournalEntry,
+  isRead: boolean
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const safeId = sanitizeId(entry.id);
+  const path = `users/${userId}/entries/${safeId}`;
+  const entryRef = doc(db, "users", userId, "entries", safeId);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(entryRef);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    await saveUserEntryToFirestore(userId, { ...entry, isRead });
+    return;
+  }
+
+  try {
+    await updateDoc(entryRef, {
+      isRead: Boolean(isRead),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserEntryAudioNoteInFirestore(
+  userId: string,
+  entry: JournalEntry,
+  audioNote: JournalAudioNote | undefined
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const safeId = sanitizeId(entry.id);
+  const path = `users/${userId}/entries/${safeId}`;
+  const entryRef = doc(db, "users", userId, "entries", safeId);
+  const safeAudioNote = sanitizeAudioNote(audioNote);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(entryRef);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    if (!safeAudioNote) return;
+    await saveUserEntryToFirestore(userId, { ...entry, audioNote: safeAudioNote });
+    return;
+  }
+
+  try {
+    await updateDoc(entryRef, {
+      audioNote: safeAudioNote ? safeAudioNote : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function updateUserEntrySummaryInFirestore(
   userId: string,
   entry: JournalEntry,
   summary: string
 ) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
   const safeId = sanitizeId(entry.id);
   const safeSummary = String(summary || "")
     .trim()
@@ -759,6 +1150,9 @@ export async function deleteUserEntryFromFirestore(
   userId: string,
   entryId: string
 ) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
   const safeId = sanitizeId(entryId);
   const path = `users/${userId}/entries/${safeId}`;
   try {
@@ -775,38 +1169,44 @@ export function subscribeUserTemplates(
   onSuccess: (templates: JournalTemplate[]) => void,
   onError?: (error: unknown) => void
 ) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
   const path = `users/${userId}/templates`;
   const templatesRef = collection(db, "users", userId, "templates");
   const q = query(templatesRef, where("userId", "==", userId));
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: JournalTemplate[] = [];
-      snapshot.forEach((docSnap) => {
-        const raw = docSnap.data();
-        const {
-          createdAt: _c,
-          updatedAt: _u,
-          userId: _uid,
-          ...rest
-        } = raw;
-        items.push({
-          ...(rest as JournalTemplate),
-          id: docSnap.id,
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: JournalTemplate[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data();
+          const {
+            createdAt: _c,
+            updatedAt: _u,
+            userId: _uid,
+            ...rest
+          } = raw;
+          items.push({
+            ...(rest as JournalTemplate),
+            id: docSnap.id,
+          });
         });
-      });
-      if (items.length > 0) {
-        onSuccess(items);
+        if (items.length > 0) {
+          onSuccess(items);
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          if (onError) onError(e);
+        }
       }
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (e) {
-        if (onError) onError(e);
-      }
-    }
+    )
   );
 }
 
@@ -814,6 +1214,9 @@ export async function saveUserTemplatesToFirestore(
   userId: string,
   templates: JournalTemplate[]
 ) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
   const collectionPath = `users/${userId}/templates`;
   const templatesRef = collection(db, "users", userId, "templates");
 
@@ -881,3 +1284,586 @@ export async function saveUserTemplatesToFirestore(
     }
   }
 }
+
+export function subscribeUserMoodCheckIns(
+  userId: string,
+  onSuccess: (checkIns: DailyMoodCheckIn[]) => void,
+  onError?: (error: unknown) => void
+) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
+  const path = `users/${userId}/moodCheckIns`;
+  const checkInsRef = collection(db, "users", userId, "moodCheckIns");
+  const q = query(checkInsRef, where("userId", "==", userId), limit(30));
+
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: DailyMoodCheckIn[] = [];
+        snapshot.forEach((docSnap) => {
+          const clean = sanitizeMoodCheckIn({
+            ...docSnap.data(),
+            id: docSnap.id,
+          });
+          if (clean) {
+            items.push(clean);
+          }
+        });
+        items.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+        onSuccess(items);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          if (onError) onError(e);
+        }
+      }
+    )
+  );
+}
+
+export async function saveUserMoodCheckInToFirestore(
+  userId: string,
+  checkIn: DailyMoodCheckIn
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const cleanCheckIn =
+    sanitizeMoodCheckIn(checkIn) ??
+    createDailyMoodCheckIn(normalizeMoodCheckInEmotion(checkIn.emotion), {
+      intensity: normalizeMoodCheckInIntensity(checkIn.intensity),
+      note: normalizeMoodCheckInNote(checkIn.note),
+    });
+
+  const safeId = sanitizeId(cleanCheckIn.dateKey);
+  const path = `users/${userId}/moodCheckIns/${safeId}`;
+  const ref = doc(db, "users", userId, "moodCheckIns", safeId);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    const createPayload: Record<string, unknown> = {
+      id: safeId,
+      userId,
+      dateKey: cleanCheckIn.dateKey,
+      emotion: cleanCheckIn.emotion,
+      sentiment: cleanCheckIn.sentiment,
+      intensity: cleanCheckIn.intensity,
+      recordedAt: cleanCheckIn.recordedAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanCheckIn.note) {
+      createPayload.note = cleanCheckIn.note;
+    }
+
+    try {
+      await setDoc(ref, createPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    return;
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    emotion: cleanCheckIn.emotion,
+    sentiment: cleanCheckIn.sentiment,
+    intensity: cleanCheckIn.intensity,
+    note: cleanCheckIn.note ? cleanCheckIn.note : deleteField(),
+    recordedAt: cleanCheckIn.recordedAt,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(ref, updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchMerchantPaymentConfig(): Promise<MerchantPaymentConfig> {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const path = "appConfig/membership";
+  const configRef = doc(db, "appConfig", "membership");
+  try {
+    const docSnap = await getDoc(configRef);
+    if (!docSnap.exists()) {
+      return { ...DEFAULT_MERCHANT_PAYMENT_CONFIG };
+    }
+    return normalizeMerchantPaymentConfig(
+      docSnap.data() as Partial<MerchantPaymentConfig>
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function subscribeMerchantPaymentConfig(
+  onSuccess: (config: MerchantPaymentConfig) => void,
+  onError?: (error: unknown) => void
+) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
+  const path = "appConfig/membership";
+  const configRef = doc(db, "appConfig", "membership");
+
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      configRef,
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          onSuccess({ ...DEFAULT_MERCHANT_PAYMENT_CONFIG });
+          return;
+        }
+        onSuccess(
+          normalizeMerchantPaymentConfig(
+            docSnap.data() as Partial<MerchantPaymentConfig>
+          )
+        );
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (e) {
+          if (onError) onError(e);
+        }
+      }
+    )
+  );
+}
+
+export async function saveMerchantPaymentConfigToFirestore(
+  userId: string,
+  config: MerchantPaymentConfig
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const path = "appConfig/membership";
+  const configRef = doc(db, "appConfig", "membership");
+  const normalized = normalizeMerchantPaymentConfig(config);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(configRef);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(configRef, {
+        id: "membership",
+        planName: MEMBERSHIP_PLAN_NAME,
+        priceInr: MEMBERSHIP_MONTHLY_PRICE_INR,
+        currency: MEMBERSHIP_CURRENCY,
+        interval: "month",
+        payeeName: normalized.payeeName,
+        upiId: normalized.upiId,
+        paymentLinkUrl: normalized.paymentLinkUrl,
+        bankLabel: normalized.bankLabel,
+        preferredMethod: normalized.preferredMethod,
+        isConfigured: normalized.isConfigured,
+        updatedByUid: sanitizeId(userId),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    return;
+  }
+
+  try {
+    await updateDoc(configRef, {
+      planName: MEMBERSHIP_PLAN_NAME,
+      priceInr: MEMBERSHIP_MONTHLY_PRICE_INR,
+      payeeName: normalized.payeeName,
+      upiId: normalized.upiId,
+      paymentLinkUrl: normalized.paymentLinkUrl,
+      bankLabel: normalized.bankLabel,
+      preferredMethod: normalized.preferredMethod,
+      isConfigured: normalized.isConfigured,
+      updatedByUid: sanitizeId(userId),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeUserMembership(
+  userId: string,
+  onSuccess: (membership: CustomerMembership) => void,
+  onError?: (error: unknown) => void
+) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
+  const path = `users/${userId}/memberships/current`;
+  const ref = doc(db, "users", userId, "memberships", "current");
+
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      ref,
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          onSuccess({ ...DEFAULT_CUSTOMER_MEMBERSHIP });
+          return;
+        }
+        onSuccess(
+          normalizeCustomerMembership(
+            docSnap.data() as Partial<CustomerMembership>
+          )
+        );
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (e) {
+          if (onError) onError(e);
+        }
+      }
+    )
+  );
+}
+
+export async function saveUserMembershipToFirestore(
+  userId: string,
+  membership: CustomerMembership
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const path = `users/${userId}/memberships/current`;
+  const ref = doc(db, "users", userId, "memberships", "current");
+  const normalized = normalizeCustomerMembership(membership);
+  const safeUid = sanitizeId(userId);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    const payload: Record<string, unknown> = {
+      id: "current",
+      userId: safeUid,
+      planId: normalized.planId,
+      planName: normalized.planName,
+      amountInr: normalized.amountInr,
+      currency: normalized.currency,
+      interval: normalized.interval,
+      status: normalized.status,
+      paymentMethodLabel: normalized.paymentMethodLabel,
+      startedAt: normalized.startedAt,
+      renewsAt: normalized.renewsAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (normalized.upiTransactionRef) {
+      payload.upiTransactionRef = normalized.upiTransactionRef;
+    }
+
+    try {
+      await setDoc(ref, payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    return;
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    planId: normalized.planId,
+    planName: normalized.planName,
+    amountInr: normalized.amountInr,
+    status: normalized.status,
+    paymentMethodLabel: normalized.paymentMethodLabel,
+    upiTransactionRef: normalized.upiTransactionRef
+      ? normalized.upiTransactionRef
+      : deleteField(),
+    startedAt: normalized.startedAt,
+    renewsAt: normalized.renewsAt,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(ref, updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ============================================================================
+// Font Studio Cloud Sync (compact metadata & presets only; no binaries/images)
+// ============================================================================
+
+function sanitizeFontStudioDesignForCloud(
+  rawDesign: CloudFontStudioPayload["design"]
+): Record<string, unknown> {
+  const cleaned = stripUndefinedDeep({ ...(rawDesign as Record<string, unknown>) });
+  delete cleaned.insertedImage;
+  return cleaned;
+}
+
+export function subscribeUserFontStudioSettings(
+  userId: string,
+  onSuccess: (payload: Partial<CloudFontStudioPayload> | null) => void,
+  onError?: (error: unknown) => void
+) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
+  const safeUid = sanitizeId(userId);
+  const path = `users/${safeUid}/fontStudio/settings`;
+  const ref = doc(db, "users", safeUid, "fontStudio", "settings");
+
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      ref,
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          onSuccess(null);
+          return;
+        }
+        const raw = docSnap.data();
+        onSuccess({
+          defaultFontFamily:
+            typeof raw.defaultFontFamily === "string" ? raw.defaultFontFamily : undefined,
+          activePresetId:
+            typeof raw.activePresetId === "string" ? raw.activePresetId : undefined,
+          roles: raw.roles as CloudFontStudioPayload["roles"] | undefined,
+          design: raw.design as CloudFontStudioPayload["design"] | undefined,
+          savedPresets: Array.isArray(raw.savedPresets)
+            ? (raw.savedPresets as CloudFontStudioPayload["savedPresets"])
+            : undefined,
+          updatedAt:
+            typeof raw.clientUpdatedAt === "string" ? raw.clientUpdatedAt : "",
+        });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (e) {
+          if (onError) onError(e);
+        }
+      }
+    )
+  );
+}
+
+export async function saveUserFontStudioSettingsToFirestore(
+  userId: string,
+  payload: CloudFontStudioPayload
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const safeUid = sanitizeId(userId);
+  const path = `users/${safeUid}/fontStudio/settings`;
+  const ref = doc(db, "users", safeUid, "fontStudio", "settings");
+
+  const safeDesign = sanitizeFontStudioDesignForCloud(payload.design);
+  const safeRoles = stripUndefinedDeep(payload.roles);
+  const safePresets = Array.isArray(payload.savedPresets)
+    ? payload.savedPresets.slice(0, 24).map((preset) => {
+        const cleanPresetDesign = stripUndefinedDeep({
+          ...(preset.design as Record<string, unknown>),
+        });
+        delete cleanPresetDesign.insertedImage;
+        return {
+          id: String(preset.id || `custom_${Date.now()}`).slice(0, 80),
+          name: String(preset.name || "Custom Preset").slice(0, 60),
+          description: String(preset.description || "").slice(0, 140),
+          isBuiltIn: false,
+          roles: stripUndefinedDeep(preset.roles),
+          design: cleanPresetDesign,
+        };
+      })
+    : [];
+
+  const sharedFields: Record<string, unknown> = {
+    defaultFontFamily:
+      String(payload.defaultFontFamily || "'Lato', system-ui, sans-serif")
+        .trim()
+        .slice(0, 120) || "'Lato', system-ui, sans-serif",
+    activePresetId:
+      String(payload.activePresetId || "editorial-classic")
+        .trim()
+        .slice(0, 80) || "editorial-classic",
+    roles: safeRoles,
+    design: safeDesign,
+    savedPresets: safePresets,
+    clientUpdatedAt: String(payload.updatedAt || new Date().toISOString()).slice(
+      0,
+      MAX_TIMESTAMP_LENGTH
+    ),
+    updatedAt: serverTimestamp(),
+  };
+
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(ref, {
+        id: "settings",
+        userId: safeUid,
+        ...sharedFields,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    return;
+  }
+
+  try {
+    await updateDoc(ref, sharedFields);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ============================================================================
+// Private Customer Payment Receipts & Invoice History Subcollection
+// ============================================================================
+
+export function subscribeUserPaymentReceipts(
+  userId: string,
+  onSuccess: (receipts: PaymentReceipt[]) => void,
+  onError?: (error: unknown) => void
+) {
+  if (!isFirestoreHealthy()) {
+    onError?.(new CloudOfflineError());
+    return () => {};
+  }
+  const safeUid = sanitizeId(userId);
+  const path = `users/${safeUid}/receipts`;
+  const receiptsRef = collection(db, "users", safeUid, "receipts");
+  const q = query(receiptsRef, where("userId", "==", safeUid), limit(50));
+
+  return wrapSafeUnsubscribe(
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: PaymentReceipt[] = [];
+        snapshot.forEach((docSnap) => {
+          const clean = normalizePaymentReceipt({
+            ...(docSnap.data() as Partial<PaymentReceipt>),
+            id: docSnap.id,
+          });
+          if (clean) {
+            items.push(clean);
+          }
+        });
+        items.sort(
+          (a, b) =>
+            new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime()
+        );
+        onSuccess(items);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          if (onError) onError(e);
+        }
+      }
+    )
+  );
+}
+
+export async function saveUserPaymentReceiptToFirestore(
+  userId: string,
+  receipt: PaymentReceipt
+) {
+  if (!isFirestoreHealthy()) {
+    throw new CloudOfflineError();
+  }
+  const normalized = normalizePaymentReceipt(receipt);
+  if (!normalized) return;
+
+  const safeUid = sanitizeId(userId);
+  const safeId = sanitizeId(normalized.id).slice(0, 64);
+  const path = `users/${safeUid}/receipts/${safeId}`;
+  const ref = doc(db, "users", safeUid, "receipts", safeId);
+
+  let exists = false;
+  try {
+    const snap = await getDoc(ref);
+    exists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  // Receipts are immutable for customers once recorded; only owner admin updates verification status.
+  if (exists) {
+    return;
+  }
+
+  // Clients cannot self-issue 'verified' receipts — enforce rules invariant defensively.
+  const safeStatus =
+    normalized.status === "simulated" ? "simulated" : "pending_verification";
+
+  const payload: Record<string, unknown> = {
+    id: safeId,
+    userId: safeUid,
+    invoiceNumber: normalized.invoiceNumber.slice(0, 48),
+    planId: normalized.planId,
+    planName: normalized.planName.slice(0, 64),
+    amountInr: Math.max(0, Math.min(1000, Math.round(normalized.amountInr))),
+    currency: "INR",
+    status: safeStatus,
+    paymentMethodLabel: normalized.paymentMethodLabel.slice(0, 48),
+    payeeName: normalized.payeeName.slice(0, 80),
+    issuedAt: normalized.issuedAt.slice(0, MAX_TIMESTAMP_LENGTH),
+    periodStart: normalized.periodStart.slice(0, MAX_TIMESTAMP_LENGTH),
+    periodEnd: normalized.periodEnd.slice(0, MAX_TIMESTAMP_LENGTH),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (normalized.referenceCode) {
+    payload.referenceCode = normalized.referenceCode.slice(0, 64);
+  }
+  if (normalized.upiId) {
+    payload.upiId = normalized.upiId.slice(0, 96);
+  }
+  if (normalized.note) {
+    payload.note = normalized.note.slice(0, 200);
+  }
+
+  try {
+    await setDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+

@@ -7,6 +7,7 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  FileText,
   HardDrive,
   ShieldCheck,
   X,
@@ -17,6 +18,7 @@ interface LocalArchivalModalProps {
   onClose: () => void;
   entries: JournalEntry[];
   onOpenAdvancedSettings?: () => void;
+  onOpenPdfExport?: () => void;
 }
 
 export default function LocalArchivalModal({
@@ -24,6 +26,7 @@ export default function LocalArchivalModal({
   onClose,
   entries,
   onOpenAdvancedSettings,
+  onOpenPdfExport,
 }: LocalArchivalModalProps) {
   const [downloadSuccessMessage, setDownloadSuccessMessage] = useState<string | null>(null);
 
@@ -91,7 +94,7 @@ export default function LocalArchivalModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="local-archival-title"
-        className="w-full max-w-lg bg-white dark:bg-[#0E1017] border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl overflow-hidden text-left"
+        className="w-full max-w-2xl bg-white dark:bg-[#0E1017] border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl overflow-hidden text-left"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-neutral-200/80 dark:border-neutral-800">
@@ -162,7 +165,7 @@ export default function LocalArchivalModal({
               Choose Archival File Format
             </span>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className={onOpenPdfExport ? "grid grid-cols-1 sm:grid-cols-3 gap-3" : "grid grid-cols-1 sm:grid-cols-2 gap-3"}>
               {/* Option 1: JSON Archive */}
               <button
                 type="button"
@@ -220,6 +223,41 @@ export default function LocalArchivalModal({
                   <span>Download CSV</span>
                 </div>
               </button>
+
+              {/* Option 3: Styled PDF Document */}
+              {onOpenPdfExport && (
+                <button
+                  type="button"
+                  data-testid="archival-open-pdf-button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPdfExport();
+                  }}
+                  className="group p-4 rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#12151E] hover:border-indigo-400/80 dark:hover:border-indigo-600/80 hover:shadow-xs transition-all text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 flex flex-col justify-between space-y-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-500 flex items-center justify-center">
+                        <FileText className="w-4 h-4" />
+                      </span>
+                      <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-400 border border-indigo-200/40">
+                        .PDF
+                      </span>
+                    </div>
+                    <h3 className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                      Styled PDF
+                    </h3>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 leading-snug">
+                      Custom paper themes, fonts, page margins, and section toggles for clean printing.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 group-hover:underline">
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Customize PDF</span>
+                  </div>
+                </button>
+              )}
             </div>
           </div>
 

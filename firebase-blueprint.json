@@ -16,6 +16,17 @@
           "minLength": 1,
           "maxLength": 100
         },
+        "dailyWellnessGoal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "User-configured daily journal entry wellness goal target (1 to 20 entries per day)."
+        },
+        "dailyWellnessGoalFocus": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional short personal wellness goal focus label."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -94,6 +105,46 @@
         "favorite": {
           "type": "boolean",
           "description": "Whether the reflection entry is starred and pinned for quick access."
+        },
+        "readLater": {
+          "type": "boolean",
+          "description": "Whether the reflection entry is bookmarked for Read Later and pinned to the top."
+        },
+        "isRead": {
+          "type": "boolean",
+          "description": "Whether the reflection entry has been marked as read."
+        },
+        "audioNote": {
+          "type": "object",
+          "description": "Optional short voice reflection audio note attached to the journal entry.",
+          "properties": {
+            "dataUrl": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 650000
+            },
+            "mimeType": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "durationSeconds": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 120
+            },
+            "recordedAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "dataUrl",
+            "mimeType",
+            "durationSeconds",
+            "recordedAt"
+          ]
         },
         "dreamDetails": {
           "type": "object"
@@ -195,9 +246,452 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MoodCheckIn": {
+      "title": "MoodCheckIn",
+      "description": "Represents a user's daily core emotional state check-in recorded upon opening the workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "emotion": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "calm",
+            "energized",
+            "hopeful",
+            "reflective",
+            "tired",
+            "stressed"
+          ]
+        },
+        "sentiment": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "positive",
+            "neutral",
+            "negative"
+          ]
+        },
+        "intensity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "recordedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "dateKey",
+        "emotion",
+        "sentiment",
+        "intensity",
+        "recordedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MerchantPaymentConfig": {
+      "title": "MerchantPaymentConfig",
+      "description": "Public checkout display settings for the Rs. 9/month Plus membership configured by the verified owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "priceInr": {
+          "type": "integer",
+          "minimum": 9,
+          "maximum": 9
+        },
+        "currency": {
+          "type": "string",
+          "enum": [
+            "INR"
+          ]
+        },
+        "interval": {
+          "type": "string",
+          "enum": [
+            "month"
+          ]
+        },
+        "payeeName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "upiId": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "paymentLinkUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "bankLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "preferredMethod": {
+          "type": "string",
+          "enum": [
+            "upi",
+            "payment_link",
+            "razorpay_key"
+          ]
+        },
+        "isConfigured": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "planName",
+        "priceInr",
+        "currency",
+        "interval",
+        "payeeName",
+        "upiId",
+        "paymentLinkUrl",
+        "bankLabel",
+        "preferredMethod",
+        "isConfigured",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomerMembership": {
+      "title": "CustomerMembership",
+      "description": "Private customer subscription record for the Rs. 9/month Plus membership.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planId": {
+          "type": "string",
+          "enum": [
+            "free",
+            "plus_monthly"
+          ]
+        },
+        "planName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "amountInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        },
+        "currency": {
+          "type": "string",
+          "enum": [
+            "INR"
+          ]
+        },
+        "interval": {
+          "type": "string",
+          "enum": [
+            "month"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "free",
+            "active",
+            "pending_verification",
+            "cancelled"
+          ]
+        },
+        "paymentMethodLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "upiTransactionRef": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "startedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "renewsAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "planId",
+        "planName",
+        "amountInr",
+        "currency",
+        "interval",
+        "status",
+        "paymentMethodLabel",
+        "startedAt",
+        "renewsAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FontStudioSettings": {
+      "title": "FontStudioSettings",
+      "description": "Compact cloud-synced typography roles, design layout settings, and custom presets without binary font blobs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "defaultFontFamily": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "activePresetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "roles": {
+          "type": "object"
+        },
+        "design": {
+          "type": "object"
+        },
+        "savedPresets": {
+          "type": "array",
+          "description": "Bounded list of up to 24 saved typography & design presets."
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "defaultFontFamily",
+        "activePresetId",
+        "roles",
+        "design",
+        "savedPresets",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentReceipt": {
+      "title": "PaymentReceipt",
+      "description": "Private customer subscription payment receipt and invoice history record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 48
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["free", "plus_monthly"]
+        },
+        "planName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "amountInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["verified", "pending_verification", "simulated"]
+        },
+        "paymentMethodLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "referenceCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "payeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "upiId": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "issuedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "periodStart": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "periodEnd": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "invoiceNumber",
+        "planId",
+        "planName",
+        "amountInr",
+        "currency",
+        "status",
+        "paymentMethodLabel",
+        "payeeName",
+        "issuedAt",
+        "periodStart",
+        "periodEnd",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/appConfig/membership": {
+      "schema": {
+        "$ref": "#/entities/MerchantPaymentConfig"
+      },
+      "description": "Public checkout display settings for the Rs. 9/month customer subscription plan."
+    },
     "/users/{userId}": {
       "schema": {
         "$ref": "#/entities/UserProfile"
@@ -215,6 +709,30 @@
         "$ref": "#/entities/JournalTemplate"
       },
       "description": "Private user journal templates subcollection."
+    },
+    "/users/{userId}/moodCheckIns/{checkInId}": {
+      "schema": {
+        "$ref": "#/entities/MoodCheckIn"
+      },
+      "description": "Private daily mood check-in records keyed by local YYYY-MM-DD date."
+    },
+    "/users/{userId}/memberships/{membershipId}": {
+      "schema": {
+        "$ref": "#/entities/CustomerMembership"
+      },
+      "description": "Private customer subscription and billing metadata."
+    },
+    "/users/{userId}/fontStudio/{settingsId}": {
+      "schema": {
+        "$ref": "#/entities/FontStudioSettings"
+      },
+      "description": "Private synced Font Studio presets, role styles, and layout settings (no font binaries)."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": {
+        "$ref": "#/entities/PaymentReceipt"
+      },
+      "description": "Private customer payment receipt and invoice history records."
     }
   }
 }

@@ -129,6 +129,13 @@ export interface HabitDetails {
   insight: string;
 }
 
+export interface JournalAudioNote {
+  dataUrl: string;
+  mimeType: string;
+  durationSeconds: number;
+  recordedAt: string;
+}
+
 export interface JournalEntry {
   id: string;
   timestamp: string;
@@ -139,12 +146,33 @@ export interface JournalEntry {
   summary: string;
   moodEmoji?: string;
   favorite?: boolean;
+  readLater?: boolean;
+  isRead?: boolean;
+  audioNote?: JournalAudioNote;
   dreamDetails?: DreamDetails;
   gratitudeDetails?: GratitudeDetails;
   swotDetails?: SWOTDetails;
   callingDetails?: CallingDetails;
   decisionDetails?: DecisionDetails;
   habitDetails?: HabitDetails;
+}
+
+export type CoreMoodEmotion =
+  | 'calm'
+  | 'energized'
+  | 'hopeful'
+  | 'reflective'
+  | 'tired'
+  | 'stressed';
+
+export interface DailyMoodCheckIn {
+  id: string;
+  dateKey: string;
+  emotion: CoreMoodEmotion;
+  sentiment: 'positive' | 'neutral' | 'negative';
+  intensity: number; // 1-5
+  note?: string;
+  recordedAt: string;
 }
 
 export interface JournalTemplate {
@@ -173,6 +201,75 @@ export type BackgroundAmbiance =
 export type AppFontMood = 'sans' | 'serif' | 'mono';
 export type AiDepthLevel = 'concise' | 'deep' | 'strategic';
 export type VoiceDictationLang = 'en-US' | 'en-GB' | 'es-ES' | 'fr-FR' | 'de-DE' | 'ja-JP';
+export type ReadingSpeed = 'slow' | 'average' | 'fast';
+export type ReminderWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export type ReminderChannel = 'in-app' | 'browser' | 'both';
+
+export interface NotificationReminderSettings {
+  moodCheckInEnabled: boolean;
+  moodCheckInTime: string; // HH:MM (24h)
+  moodCheckInDays: ReminderWeekday[];
+  journalReflectionEnabled: boolean;
+  journalReflectionTime: string; // HH:MM (24h)
+  journalReflectionDays: ReminderWeekday[];
+  onlyRemindIfPending: boolean;
+  deliveryChannel: ReminderChannel;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string; // HH:MM (24h)
+  quietHoursEnd: string; // HH:MM (24h)
+}
+
+export type MembershipPlanId = 'free' | 'plus_monthly';
+export type SubscriptionStatus = 'free' | 'active' | 'pending_verification' | 'cancelled';
+export type PaymentCollectionMethod = 'upi' | 'payment_link' | 'razorpay_key';
+
+export interface MerchantPaymentConfig {
+  planName: string;
+  priceInr: number;
+  currency: 'INR';
+  interval: 'month';
+  payeeName: string;
+  upiId: string;
+  paymentLinkUrl: string;
+  bankLabel: string;
+  preferredMethod: PaymentCollectionMethod;
+  isConfigured: boolean;
+  updatedAt: string;
+}
+
+export interface CustomerMembership {
+  id: string;
+  planId: MembershipPlanId;
+  planName: string;
+  amountInr: number;
+  currency: 'INR';
+  interval: 'month';
+  status: SubscriptionStatus;
+  paymentMethodLabel: string;
+  upiTransactionRef?: string;
+  startedAt: string;
+  renewsAt: string;
+}
+
+export type PaymentReceiptStatus = 'verified' | 'pending_verification' | 'simulated';
+
+export interface PaymentReceipt {
+  id: string;
+  invoiceNumber: string;
+  planId: MembershipPlanId;
+  planName: string;
+  amountInr: number;
+  currency: 'INR';
+  status: PaymentReceiptStatus;
+  paymentMethodLabel: string;
+  referenceCode?: string;
+  payeeName: string;
+  upiId?: string;
+  issuedAt: string;
+  periodStart: string;
+  periodEnd: string;
+  note?: string;
+}
 
 export type ThemePresetId =
   | 'default-emerald'
@@ -242,6 +339,8 @@ export interface AppSettings {
   autoScrollOnDictate: boolean;
   voiceLanguage: VoiceDictationLang;
   showMarkdownPreview: boolean;
+  readingSpeed: ReadingSpeed;
+  dailyReadingGoalMinutes: number; // Daily reading goal in minutes per category (1-120)
 
   // Appearance & Background Ambiance (Includes all components in background)
   backgroundAmbiance: BackgroundAmbiance;
@@ -260,6 +359,13 @@ export interface AppSettings {
 
   // Privacy & Data
   privacyMode: boolean; // Blurs sensitive text in public views
+
+  // Wellness Goal Tracking
+  dailyWellnessGoal: number; // Daily journal entry target (1-20)
+  dailyWellnessGoalFocus: string; // Optional short wellness intention label
+
+  // Daily Reminders & Notifications
+  reminders: NotificationReminderSettings;
 }
 
 export const DEFAULT_THEME_CONFIG: CustomThemeConfig = {
@@ -288,6 +394,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoScrollOnDictate: true,
   voiceLanguage: 'en-US',
   showMarkdownPreview: true,
+  readingSpeed: 'average',
+  dailyReadingGoalMinutes: 5,
   backgroundAmbiance: 'aurora',
   backgroundIntensity: 65,
   backgroundAnimation: true,
@@ -300,5 +408,20 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoSentimentAnalysis: true,
   weeklyReviewReminderDay: 'sunday',
   privacyMode: false,
+  dailyWellnessGoal: 1,
+  dailyWellnessGoalFocus: '',
+  reminders: {
+    moodCheckInEnabled: true,
+    moodCheckInTime: '09:00',
+    moodCheckInDays: [0, 1, 2, 3, 4, 5, 6],
+    journalReflectionEnabled: true,
+    journalReflectionTime: '20:00',
+    journalReflectionDays: [0, 1, 2, 3, 4, 5, 6],
+    onlyRemindIfPending: true,
+    deliveryChannel: 'in-app',
+    quietHoursEnabled: false,
+    quietHoursStart: '22:00',
+    quietHoursEnd: '07:00',
+  },
 };
 

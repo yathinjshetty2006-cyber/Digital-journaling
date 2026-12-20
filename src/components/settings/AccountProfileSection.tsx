@@ -1,7 +1,7 @@
 import React from "react";
 import { User } from "firebase/auth";
-import { AppSettings } from "../../types";
-import { User as UserIcon, Cloud, LogIn, LogOut, Shield, EyeOff, CheckCircle2 } from "lucide-react";
+import { AppSettings, CustomerMembership, MerchantPaymentConfig } from "../../types";
+import { User as UserIcon, Cloud, LogIn, LogOut, EyeOff, BadgeIndianRupee, ArrowRight } from "lucide-react";
 
 interface AccountProfileSectionProps {
   user: User | null;
@@ -10,6 +10,9 @@ interface AccountProfileSectionProps {
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onSignIn: () => Promise<any>;
   onSignOut: () => Promise<void>;
+  merchantConfig?: MerchantPaymentConfig;
+  customerMembership?: CustomerMembership;
+  onOpenMembershipTab?: () => void;
 }
 
 export default function AccountProfileSection({
@@ -19,7 +22,15 @@ export default function AccountProfileSection({
   onUpdateSetting,
   onSignIn,
   onSignOut,
+  merchantConfig,
+  customerMembership,
+  onOpenMembershipTab,
 }: AccountProfileSectionProps) {
+  const isPlusActive =
+    customerMembership?.planId === "plus_monthly" &&
+    (customerMembership.status === "active" ||
+      customerMembership.status === "pending_verification");
+
   return (
     <div className="space-y-8 text-left">
       {/* 1. Account Profile Card */}
@@ -100,7 +111,38 @@ export default function AccountProfileSection({
         </div>
       </div>
 
-      {/* 2. Privacy Mode (Public Coworking / Screen Share Shield) */}
+      {/* 2. Customer Subscription & Owner Payment Summary */}
+      <div className="bg-white dark:bg-[#0E1017] p-5 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <BadgeIndianRupee className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <h4 className="text-xs font-bold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider">
+              Customer Membership · ₹9 / Month
+            </h4>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+              {isPlusActive
+                ? `Current plan: ${customerMembership?.planName} (${customerMembership?.status === "active" ? "Active" : "Pending verification"})`
+                : "Plus Monthly unlocks unlimited AI synthesis, custom PDF exports, and cloud sync for ₹9/month."}
+              {merchantConfig && !merchantConfig.isConfigured
+                ? " · Owner payment details not yet added."
+                : ""}
+            </p>
+          </div>
+        </div>
+
+        {onOpenMembershipTab && (
+          <button
+            type="button"
+            onClick={onOpenMembershipTab}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span>Manage Membership</span>
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      {/* 3. Privacy Mode (Public Coworking / Screen Share Shield) */}
       <div className="bg-white dark:bg-[#0E1017] p-5 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs space-y-4">
         <div className="flex items-center justify-between">
           <div className="space-y-1">

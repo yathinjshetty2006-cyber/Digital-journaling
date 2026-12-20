@@ -3,14 +3,16 @@
 ## 1. Data Invariants
 
 1. **Default-Deny Catch-All**: All unspecified Firestore paths must unconditionally deny read and write access (`allow read, write: if false;`).
-2. **Master Gate & Relational Sync**: A `JournalEntry` (`/users/{userId}/entries/{entryId}`) or `JournalTemplate` (`/users/{userId}/templates/{templateId}`) cannot be accessed (`get`, `create`, `update`, `delete`) unless the parent `/users/{userId}` document exists and its `uid` matches `request.auth.uid`.
+2. **Master Gate & Relational Sync**: A `JournalEntry` (`/users/{userId}/entries/{entryId}`), `JournalTemplate` (`/users/{userId}/templates/{templateId}`), or `MoodCheckIn` (`/users/{userId}/moodCheckIns/{checkInId}`) cannot be accessed (`get`, `create`, `update`, `delete`) unless the parent `/users/{userId}` document exists and its `uid` matches `request.auth.uid`.
 3. **Verified Identity Enforcement**: All write operations (`create`, `update`, `delete`) require an authenticated Google user with `request.auth.token.email_verified == true` and `request.auth.uid == userId`.
-4. **Strict Schema & Shadow Field Rejection**: Every `create` and `update` must pass entity validation helpers (`isValidUserProfile`, `isValidJournalEntry`, `isValidJournalTemplate`) enforcing `hasAll` and `hasOnly` key allowlists. Any unexpected "ghost" field (e.g., `isAdmin`, `isVerified`) is rejected.
+4. **Strict Schema & Shadow Field Rejection**: Every `create` and `update` must pass entity validation helpers (`isValidUserProfile`, `isValidJournalEntry`, `isValidJournalTemplate`, `isValidMoodCheckIn`) enforcing `hasAll` and `hasOnly` key allowlists. Any unexpected "ghost" field (e.g., `isAdmin`, `isVerified`) is rejected.
 5. **PII Isolation**: `/users/{userId}` stores zero PII (`email`, `phone`, `address` are forbidden keys) and is strictly readable only by `isOwner(userId)`.
-6. **Path Variable & Volumetric Hardening**: All target path IDs (`userId`, `entryId`, `templateId`) must match `^[a-zA-Z0-9_\-]+$` with length `1..128` on single-document operations (`get`, `create`, `update`, `delete`). Every string and list has explicit upper-bound `.size()` limits (`content <= 20000`, `summary <= 2000`, `moodTags <= 20`, `fields <= 50`).
+6. **Path Variable & Volumetric Hardening**: All target path IDs (`userId`, `entryId`, `templateId`, `checkInId`) must match `^[a-zA-Z0-9_\-]+$` with length `1..128` on single-document operations (`get`, `create`, `update`, `delete`). Every string and list has explicit upper-bound `.size()` limits (`content <= 20000`, `summary <= 2000`, `moodTags <= 20`, `fields <= 50`, `note <= 160`).
 7. **Temporal & Immutable Field Integrity**: `createdAt` and `updatedAt` must equal `request.time` on `create`. On `update`, `id`, `userId`, and `createdAt` are strictly immutable, and `updatedAt` must equal `request.time`.
 8. **System-Generated Field Protection & Action-Based Updates**: Updates must use explicit `affectedKeys().hasOnly(...)` action branches. AI-generated fields (`sentiment`, `moodTags`, `summary`) cannot be modified via client updates after creation.
-9. **Secure List Queries (Query Enforcer)**: `allow list` on `entries` and `templates` must enforce `isOwner(userId) && resource.data.userId == request.auth.uid` without `get()`/`exists()` calls.
+9. **Secure List Queries (Query Enforcer)**: `allow list` on `entries`, `templates`, `moodCheckIns`, and `memberships` must enforce `isOwner(userId) && resource.data.userId == request.auth.uid` without `get()`/`exists()` calls.
+10. **Admin-Only Merchant Payment Config**: `/appConfig/membership` allows `get` (non-PII checkout display info) with `allow list: if false`, and restricts `create`/`update` strictly to the verified admin (`request.auth.token.email == 'yathinjshetty2006@gmail.com' && request.auth.token.email_verified == true`), enforcing `priceInr == 9` (`INR`/`month`) and `https://` URLs.
+11. **Customer Subscription Integrity**: `/users/{userId}/memberships/{membershipId}` is gated by `hasValidUserMasterGate(userId)` + `isVerifiedOwner(userId)`, locks `amountInr` to `0` (`free`) or `9` (`plus_monthly`), and stores no sensitive card/CVV/bank secrets.
 
 ---
 

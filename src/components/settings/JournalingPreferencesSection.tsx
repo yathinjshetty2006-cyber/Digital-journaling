@@ -1,11 +1,45 @@
 import React from "react";
-import { AppSettings, JournalCategory, VoiceDictationLang } from "../../types";
-import { BookOpen, Mic, Clock, Sparkles, Moon, Heart, Compass, Sliders, TrendingUp, Smile, Check } from "lucide-react";
+import { AppSettings, JournalCategory, ReadingSpeed, VoiceDictationLang } from "../../types";
+import {
+  DEFAULT_DAILY_READING_GOAL_MINUTES,
+  MAX_DAILY_READING_GOAL_MINUTES,
+  MIN_DAILY_READING_GOAL_MINUTES,
+  READING_SPEED_WPM,
+  normalizeDailyReadingGoalMinutes,
+  normalizeReadingSpeed,
+} from "../../utils";
+import { BookOpen, Mic, Clock, Gauge, Moon, Heart, Compass, Sliders, TrendingUp, Smile, Check, Target } from "lucide-react";
 
 interface JournalingPreferencesSectionProps {
   settings: AppSettings;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }
+
+const READING_SPEED_OPTIONS: {
+  id: ReadingSpeed;
+  label: string;
+  wpm: number;
+  desc: string;
+}[] = [
+  {
+    id: "slow",
+    label: "Slow",
+    wpm: READING_SPEED_WPM.slow,
+    desc: "Reflective, deliberate pacing (~130 WPM)",
+  },
+  {
+    id: "average",
+    label: "Average",
+    wpm: READING_SPEED_WPM.average,
+    desc: "Balanced everyday reading pace (~200 WPM)",
+  },
+  {
+    id: "fast",
+    label: "Fast",
+    wpm: READING_SPEED_WPM.fast,
+    desc: "Quick scanning and review pace (~280 WPM)",
+  },
+];
 
 const MODULE_OPTIONS: { id: JournalCategory; label: string; icon: any; desc: string }[] = [
   { id: "Dream", label: "Dream Log", icon: Moon, desc: "Sleep lucidity, narrative symbolism, and emotional waking context" },
@@ -36,6 +70,16 @@ export default function JournalingPreferencesSection({
   settings,
   onUpdateSetting,
 }: JournalingPreferencesSectionProps) {
+  const activeReadingSpeed = normalizeReadingSpeed(settings.readingSpeed);
+  const activeDailyReadingGoalMinutes = normalizeDailyReadingGoalMinutes(
+    settings.dailyReadingGoalMinutes,
+    DEFAULT_DAILY_READING_GOAL_MINUTES
+  );
+  const sampleEstimateMinutes = Math.max(
+    1,
+    Math.round(400 / READING_SPEED_WPM[activeReadingSpeed])
+  );
+
   return (
     <div className="space-y-8 text-left">
       {/* 1. Default Active Journal Module */}
@@ -97,7 +141,141 @@ export default function JournalingPreferencesSection({
         </div>
       </div>
 
-      {/* 2. Auto-Save Cadence & Draft Preservation */}
+      {/* 2. Reading Speed Preference for Card Reading Time Estimates */}
+      <div
+        data-testid="settings-reading-speed-section"
+        className="bg-white dark:bg-[#0E1017] p-5 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-50 dark:border-neutral-850">
+          <div className="flex items-center gap-2">
+            <Gauge className="w-4 h-4 text-emerald-500" aria-hidden="true" />
+            <h4 className="text-xs font-bold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider">
+              Reading Speed & Time Estimation
+            </h4>
+          </div>
+          <span className="text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+            400 words ≈ {sampleEstimateMinutes} min read
+          </span>
+        </div>
+
+        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+          Adjust your reading pace to dynamically recalculate the estimated reading time shown on every journal entry card and in the full-screen reader.
+        </p>
+
+        <div
+          role="radiogroup"
+          aria-label="Reading speed preference"
+          data-testid="settings-reading-speed-selector"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+        >
+          {READING_SPEED_OPTIONS.map((option) => {
+            const isSelected = activeReadingSpeed === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                data-testid={`reading-speed-option-${option.id}`}
+                onClick={() => onUpdateSetting("readingSpeed", option.id)}
+                className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                  isSelected
+                    ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500 dark:border-emerald-600 ring-1 ring-emerald-500/30"
+                    : "bg-gray-50/70 dark:bg-neutral-900/70 border-gray-200/80 dark:border-neutral-800 hover:border-gray-300 dark:hover:border-neutral-700"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-xs font-bold ${
+                      isSelected
+                        ? "text-emerald-800 dark:text-emerald-200"
+                        : "text-neutral-800 dark:text-neutral-100"
+                    }`}
+                  >
+                    {option.label}
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono tabular-nums font-semibold ${
+                      isSelected
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-neutral-500 dark:text-neutral-400"
+                    }`}
+                  >
+                    {option.wpm} WPM
+                  </span>
+                </div>
+                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 leading-snug">
+                  {option.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pt-3 border-t border-gray-100 dark:border-neutral-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <Target className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <label
+                htmlFor="settings-daily-reading-goal-input"
+                className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 block"
+              >
+                Daily Reading Goal (Per Category)
+              </label>
+              <span className="text-[10px] text-neutral-400 mt-0.5 block">
+                Target minutes of reading per day for each category, displayed in each card's reading time ring.
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {[3, 5, 10, 15].map((presetMinutes) => {
+              const isPreset = activeDailyReadingGoalMinutes === presetMinutes;
+              return (
+                <button
+                  key={presetMinutes}
+                  type="button"
+                  data-testid={`daily-reading-goal-preset-${presetMinutes}`}
+                  onClick={() => onUpdateSetting("dailyReadingGoalMinutes", presetMinutes)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isPreset
+                      ? "bg-indigo-50 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300 font-semibold"
+                      : "bg-gray-50 dark:bg-neutral-900 border-gray-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-indigo-300 dark:hover:border-indigo-700"
+                  }`}
+                >
+                  {presetMinutes}m
+                </button>
+              );
+            })}
+            <div className="inline-flex items-center gap-1 pl-1">
+              <input
+                id="settings-daily-reading-goal-input"
+                data-testid="settings-daily-reading-goal-input"
+                type="number"
+                min={MIN_DAILY_READING_GOAL_MINUTES}
+                max={MAX_DAILY_READING_GOAL_MINUTES}
+                value={activeDailyReadingGoalMinutes}
+                aria-label="Daily reading goal minutes per category"
+                onChange={(e) => {
+                  const parsed = Number(e.target.value);
+                  if (Number.isFinite(parsed)) {
+                    onUpdateSetting(
+                      "dailyReadingGoalMinutes",
+                      normalizeDailyReadingGoalMinutes(parsed)
+                    );
+                  }
+                }}
+                className="w-14 px-2 py-1 rounded-lg bg-gray-50 dark:bg-neutral-900 border border-gray-200 dark:border-neutral-800 text-xs font-mono tabular-nums text-center text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
+              <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 whitespace-nowrap">
+                min/day
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Auto-Save Cadence & Draft Preservation */}
       <div className="bg-white dark:bg-[#0E1017] p-5 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs space-y-4">
         <div className="flex items-center gap-2 pb-2 border-b border-gray-50 dark:border-neutral-850">
           <Clock className="w-4 h-4 text-emerald-500" />
@@ -130,7 +308,7 @@ export default function JournalingPreferencesSection({
         </div>
       </div>
 
-      {/* 3. Voice Dictation & Web Speech API Preferences */}
+      {/* 4. Voice Dictation & Web Speech API Preferences */}
       <div className="bg-white dark:bg-[#0E1017] p-5 rounded-3xl border border-gray-100 dark:border-neutral-800/60 shadow-xs space-y-4">
         <div className="flex items-center gap-2 pb-2 border-b border-gray-50 dark:border-neutral-850">
           <Mic className="w-4 h-4 text-emerald-500" />

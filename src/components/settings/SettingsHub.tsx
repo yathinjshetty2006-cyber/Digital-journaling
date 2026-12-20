@@ -1,15 +1,26 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { User } from "firebase/auth";
-import { AppSettings, JournalEntry, JournalTemplate } from "../../types";
+import {
+  AppSettings,
+  CustomerMembership,
+  JournalEntry,
+  JournalTemplate,
+  MerchantPaymentConfig,
+  PaymentReceipt,
+} from "../../types";
 import AppearanceBackgroundSection from "./AppearanceBackgroundSection";
 import JournalingPreferencesSection from "./JournalingPreferencesSection";
 import AiIntelligenceSection from "./AiIntelligenceSection";
 import DataArchivalSection from "./DataArchivalSection";
 import AccountProfileSection from "./AccountProfileSection";
+import RemindersNotificationsSection from "./RemindersNotificationsSection";
+import MembershipBillingSection from "./MembershipBillingSection";
 import { 
   Palette, 
   BookOpen, 
   Brain, 
+  Bell,
+  BadgeIndianRupee,
   HardDrive, 
   User as UserIcon, 
   Search, 
@@ -18,7 +29,7 @@ import {
   Sparkles
 } from "lucide-react";
 
-export type SettingsTabId = "appearance" | "journaling" | "ai" | "data" | "account";
+export type SettingsTabId = "appearance" | "journaling" | "reminders" | "membership" | "ai" | "data" | "account";
 
 interface SettingsHubProps {
   settings: AppSettings;
@@ -33,6 +44,17 @@ interface SettingsHubProps {
   onClearAllData: () => void;
   onSignIn: () => Promise<any>;
   onSignOut: () => Promise<void>;
+  hasCheckedInToday?: boolean;
+  hasJournaledToday?: boolean;
+  onTriggerTestReminder?: (kind: "mood" | "journal") => void;
+  merchantConfig: MerchantPaymentConfig;
+  customerMembership: CustomerMembership;
+  receipts: PaymentReceipt[];
+  onSaveMerchantConfig: (config: MerchantPaymentConfig) => Promise<void> | void;
+  onSaveCustomerMembership: (membership: CustomerMembership) => Promise<void> | void;
+  onSavePaymentReceipt: (receipt: PaymentReceipt) => Promise<void> | void;
+  requestedTab?: SettingsTabId | null;
+  onClearRequestedTab?: () => void;
 }
 
 const SETTINGS_CATEGORIES: {
@@ -75,9 +97,74 @@ const SETTINGS_CATEGORIES: {
   {
     id: "journaling",
     label: "Journaling & Editor",
-    desc: "Default modules, auto-save cadence, & Web Speech voice dictation",
+    desc: "Default modules, reading speed pace, auto-save cadence, & voice dictation",
     icon: BookOpen,
-    keywords: ["editor", "autosave", "dictation", "voice", "microphone", "speech", "module", "draft", "notes"],
+    keywords: [
+      "editor",
+      "autosave",
+      "dictation",
+      "voice",
+      "microphone",
+      "speech",
+      "module",
+      "draft",
+      "notes",
+      "reading",
+      "reading speed",
+      "reading time",
+      "reading goal",
+      "daily reading goal",
+      "goal",
+      "speed",
+      "pace",
+      "wpm",
+      "slow",
+      "average",
+      "fast",
+    ],
+  },
+  {
+    id: "reminders",
+    label: "Reminders & Notifications",
+    desc: "Daily mood check-in times, reflection habit alerts, & quiet hours",
+    icon: Bell,
+    keywords: [
+      "notification",
+      "notifications",
+      "reminder",
+      "reminders",
+      "schedule",
+      "alert",
+      "alerts",
+      "mood check-in",
+      "habit",
+      "streak",
+      "quiet hours",
+      "browser notification",
+      "daily reminder",
+      "time",
+    ],
+  },
+  {
+    id: "membership",
+    label: "Membership & Billing",
+    desc: "Plus ₹9/month customer subscription plan & owner payment setup",
+    icon: BadgeIndianRupee,
+    keywords: [
+      "membership",
+      "subscription",
+      "plan",
+      "billing",
+      "payment",
+      "upi",
+      "rupee",
+      "10",
+      "inr",
+      "pricing",
+      "payout",
+      "razorpay",
+      "checkout",
+    ],
   },
   {
     id: "ai",
@@ -115,10 +202,30 @@ export default function SettingsHub({
   onClearAllData,
   onSignIn,
   onSignOut,
+  hasCheckedInToday = false,
+  hasJournaledToday = false,
+  onTriggerTestReminder,
+  merchantConfig,
+  customerMembership,
+  receipts,
+  onSaveMerchantConfig,
+  onSaveCustomerMembership,
+  onSavePaymentReceipt,
+  requestedTab,
+  onClearRequestedTab,
 }: SettingsHubProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(
+    requestedTab || "appearance"
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [saveIndicator, setSaveIndicator] = useState(false);
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+      onClearRequestedTab?.();
+    }
+  }, [requestedTab, onClearRequestedTab]);
 
   // Wrapper for updating settings with subtle real-time confirmation
   const handleSettingChange = <K extends keyof AppSettings>(
@@ -141,6 +248,12 @@ export default function SettingsHub({
         cat.keywords.some((k) => k.includes(q))
     );
   }, [searchQuery]);
+
+  const effectiveTab =
+    filteredCategories.length > 0 &&
+    !filteredCategories.some((cat) => cat.id === activeTab)
+      ? filteredCategories[0].id
+      : activeTab;
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -199,7 +312,7 @@ export default function SettingsHub({
             </div>
 
             {filteredCategories.map((cat) => {
-              const isSelected = activeTab === cat.id;
+              const isSelected = effectiveTab === cat.id;
               const Icon = cat.icon;
 
               return (
@@ -256,7 +369,7 @@ export default function SettingsHub({
 
         {/* Right Main Content: Active Settings Viewport */}
         <div className="lg:col-span-8">
-          {activeTab === "appearance" && (
+          {effectiveTab === "appearance" && (
             <AppearanceBackgroundSection
               settings={settings}
               onUpdateSetting={handleSettingChange}
@@ -265,21 +378,44 @@ export default function SettingsHub({
             />
           )}
 
-          {activeTab === "journaling" && (
+          {effectiveTab === "journaling" && (
             <JournalingPreferencesSection
               settings={settings}
               onUpdateSetting={handleSettingChange}
             />
           )}
 
-          {activeTab === "ai" && (
+          {effectiveTab === "reminders" && (
+            <RemindersNotificationsSection
+              settings={settings}
+              onUpdateSetting={handleSettingChange}
+              hasCheckedInToday={hasCheckedInToday}
+              hasJournaledToday={hasJournaledToday}
+              onTriggerTestReminder={onTriggerTestReminder}
+            />
+          )}
+
+          {effectiveTab === "membership" && (
+            <MembershipBillingSection
+              user={user}
+              merchantConfig={merchantConfig}
+              customerMembership={customerMembership}
+              receipts={receipts}
+              onSaveMerchantConfig={onSaveMerchantConfig}
+              onSaveCustomerMembership={onSaveCustomerMembership}
+              onSavePaymentReceipt={onSavePaymentReceipt}
+              onSignIn={onSignIn}
+            />
+          )}
+
+          {effectiveTab === "ai" && (
             <AiIntelligenceSection
               settings={settings}
               onUpdateSetting={handleSettingChange}
             />
           )}
 
-          {activeTab === "data" && (
+          {effectiveTab === "data" && (
             <DataArchivalSection
               entries={entries}
               templates={templates}
@@ -288,7 +424,7 @@ export default function SettingsHub({
             />
           )}
 
-          {activeTab === "account" && (
+          {effectiveTab === "account" && (
             <AccountProfileSection
               user={user}
               isSyncing={isSyncing}
@@ -296,6 +432,9 @@ export default function SettingsHub({
               onUpdateSetting={handleSettingChange}
               onSignIn={onSignIn}
               onSignOut={onSignOut}
+              merchantConfig={merchantConfig}
+              customerMembership={customerMembership}
+              onOpenMembershipTab={() => setActiveTab("membership")}
             />
           )}
         </div>

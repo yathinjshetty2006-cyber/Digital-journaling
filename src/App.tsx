@@ -1,15 +1,21 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
+  CoreMoodEmotion,
+  CustomerMembership,
+  DailyMoodCheckIn,
+  JournalAudioNote,
   JournalCategory,
   JournalEntry,
   JournalTemplate,
   AppSettings,
+  MerchantPaymentConfig,
+  PaymentReceipt,
   DEFAULT_APP_SETTINGS,
   DEFAULT_THEME_CONFIG,
 } from "./types";
 import { DEFAULT_TEMPLATES } from "./data/defaultTemplates";
 import { analyzeJournalEntry, generateEntryTlDrSummary, generateLifeStory, generateWeeklyReviewAnalysis, suggestCustomMoodTags } from "./services/gemini";
-import { normalizeTag } from "./entrySearch";
+import { DateRangeFilter, EMPTY_DATE_RANGE, normalizeTag, parseEntryLocalDateKey, toLocalDateKey } from "./entrySearch";
 import { extractCustomMoodTagsFromContent } from "./moodTagExtractor";
 import {
   applyThemeToDocument,
@@ -21,10 +27,52 @@ import JournalFormContainer from "./components/JournalFormContainer";
 import DashboardAnalytics from "./components/DashboardAnalytics";
 import ReflectionSidebar from "./components/ReflectionSidebar";
 import LocalArchivalModal from "./components/LocalArchivalModal";
+import PdfExportModal from "./components/PdfExportModal";
+import FontStudioView, { FontStudioSubTab } from "./components/font-studio/FontStudioView";
+import DesignExportModal from "./components/font-studio/DesignExportModal";
+import {
+  FontStudioState,
+  createDefaultFontStudioState,
+  extractCloudFontStudioPayload,
+  loadUserFontBinary,
+  mergeCloudFontStudioState,
+  readFontStudioState,
+  registerFontFaceInBrowser,
+  writeFontStudioState,
+} from "./fontStudio";
 import VoiceDictationFab from "./components/VoiceDictationFab";
 import BackgroundCanvas from "./components/BackgroundCanvas";
-import SettingsHub from "./components/settings/SettingsHub";
-import { cn, hasGeneratedSummary } from "./utils";
+import DailyMoodCheckInWidget from "./components/DailyMoodCheckInWidget";
+import DailyStreakCounterWidget from "./components/DailyStreakCounterWidget";
+import SettingsHub, { SettingsTabId } from "./components/settings/SettingsHub";
+import {
+  isMerchantAdminEmail,
+  mergePaymentReceipts,
+  readLocalCustomerMembership,
+  readLocalMerchantPaymentConfig,
+  readLocalPaymentReceipts,
+  writeLocalCustomerMembership,
+  writeLocalMerchantPaymentConfig,
+  writeLocalPaymentReceipts,
+} from "./membership";
+import {
+  MOOD_CHECKIN_STORAGE_KEY,
+  createDailyMoodCheckIn,
+  getTodayMoodCheckIn,
+  mergeMoodCheckIns,
+  readLocalMoodCheckIns,
+  upsertDailyMoodCheckIn,
+  writeLocalMoodCheckIns,
+} from "./moodCheckIn";
+import {
+  DueReminderAlert,
+  evaluateDueReminders,
+  formatReminderTime12h,
+  markReminderDismissed,
+  normalizeNotificationReminders,
+  readDismissedReminderKeys,
+} from "./reminders";
+import { cn, hasGeneratedSummary, normalizeDailyReadingGoalMinutes, normalizeDailyWellnessGoal, normalizeDailyWellnessGoalFocus, normalizeReadingSpeed } from "./utils";
 import { 
   auth, 
   ensureUserProfile,
@@ -32,17 +80,35 @@ import {
   isCloudOfflineError,
   signInWithGoogle, 
   signOutUser, 
+  subscribeUserProfile,
+  updateUserDailyWellnessGoalInFirestore,
   subscribeUserEntries, 
   saveUserEntryToFirestore, 
   updateUserEntryFavoriteInFirestore,
+  updateUserEntryReadLaterInFirestore,
+  updateUserEntryReadStatusInFirestore,
+  updateUserEntryAudioNoteInFirestore,
   updateUserEntrySummaryInFirestore,
   deleteUserEntryFromFirestore, 
   subscribeUserTemplates, 
-  saveUserTemplatesToFirestore 
+  saveUserTemplatesToFirestore,
+  subscribeUserMoodCheckIns,
+  saveUserMoodCheckInToFirestore,
+  fetchMerchantPaymentConfig,
+  saveMerchantPaymentConfigToFirestore,
+  subscribeUserMembership,
+  saveUserMembershipToFirestore,
+  subscribeUserFontStudioSettings,
+  saveUserFontStudioSettingsToFirestore,
+  subscribeUserPaymentReceipts,
+  saveUserPaymentReceiptToFirestore,
+  isFirestoreHealthy,
+  subscribeFirestoreAssertionFailure
 } from "./services/firebase";
 import { onAuthStateChanged, User } from "firebase/auth";
 import { 
   Archive,
+  BadgeIndianRupee,
   Mic,
   Moon, 
   Heart, 
@@ -70,7 +136,9 @@ import {
   Tag,
   Plus,
   X,
-  Check
+  Check,
+  Bell,
+  Type
 } from "lucide-react";
 
 function buildDetailsInputForCategory(
@@ -158,7 +226,7 @@ const CATEGORIES: { id: JournalCategory; label: string; icon: any; color: string
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'journal' | 'dashboard' | 'studio' | 'settings'>('journal');
+  const [activeTab, setActiveTab] = useState<'journal' | 'dashboard' | 'studio' | 'fonts' | 'settings'>('journal');
   
   // App Settings & Background Configuration (includes custom theme & typography persistence)
   const [settings, setSettings] = useState<AppSettings>(() => {
@@ -186,6 +254,11 @@ export default function App() {
           typography: sanitizeTypographyConfig(rawThemeConfig.typography),
         },
         savedCustomThemes: Array.isArray(parsed?.savedCustomThemes) ? parsed.savedCustomThemes : [],
+        dailyWellnessGoal: normalizeDailyWellnessGoal(parsed?.dailyWellnessGoal),
+        dailyWellnessGoalFocus: normalizeDailyWellnessGoalFocus(parsed?.dailyWellnessGoalFocus),
+        readingSpeed: normalizeReadingSpeed(parsed?.readingSpeed),
+        dailyReadingGoalMinutes: normalizeDailyReadingGoalMinutes(parsed?.dailyReadingGoalMinutes),
+        reminders: normalizeNotificationReminders(parsed?.reminders),
       };
     } catch {
       return DEFAULT_APP_SETTINGS;
@@ -203,6 +276,25 @@ export default function App() {
 
   const handleUpdateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     setSettings((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleUpdateDailyWellnessGoal = (target: number, focus: string) => {
+    const safeGoal = normalizeDailyWellnessGoal(target);
+    const safeFocus = normalizeDailyWellnessGoalFocus(focus);
+    setSettings((prev) => ({
+      ...prev,
+      dailyWellnessGoal: safeGoal,
+      dailyWellnessGoalFocus: safeFocus,
+    }));
+    if (user) {
+      updateUserDailyWellnessGoalInFirestore(user.uid, safeGoal, safeFocus).catch((err) => {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          console.error("Failed to sync Daily Wellness Goal to cloud:", err);
+        }
+      });
+    }
   };
 
   const handleImportEntries = (importedEntries: JournalEntry[]) => {
@@ -230,8 +322,10 @@ export default function App() {
   const handleClearAllData = () => {
     setEntries([]);
     setTemplates(DEFAULT_TEMPLATES);
+    setMoodCheckIns([]);
     localStorage.removeItem("wellness_entries");
     localStorage.removeItem("journal_templates");
+    localStorage.removeItem(MOOD_CHECKIN_STORAGE_KEY);
   };
 
   const [selectedCategory, setSelectedCategory] = useState<JournalCategory>(() => {
@@ -248,9 +342,11 @@ export default function App() {
     suggestedMoodTags: string[];
   } | null>(null);
   const [sidebarSelectedTags, setSidebarSelectedTags] = useState<string[]>([]);
+  const [sidebarDateRange, setSidebarDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isArchivalModalOpen, setIsArchivalModalOpen] = useState(false);
+  const [isArchivalPdfModalOpen, setIsArchivalPdfModalOpen] = useState(false);
 
   // Firebase Auth State
   const [user, setUser] = useState<User | null>(null);
@@ -258,6 +354,113 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isCloudOffline, setIsCloudOffline] = useState(false);
   const [cloudRetryTick, setCloudRetryTick] = useState(0);
+
+  // Custom Typography & Creative Export Studio (user-scoped local metadata + private IndexedDB binaries)
+  const [fontStudioState, setFontStudioState] = useState<FontStudioState>(() =>
+    createDefaultFontStudioState()
+  );
+  const [fontStudioInitialTab, setFontStudioInitialTab] =
+    useState<FontStudioSubTab>("library");
+  const [designExportEntry, setDesignExportEntry] = useState<JournalEntry | null>(
+    null
+  );
+  const [fontStudioCloudStatus, setFontStudioCloudStatus] = useState<
+    "local" | "syncing" | "synced"
+  >("local");
+  const fontStudioUid = user?.uid ?? null;
+  const fontStudioSyncTimerRef = useRef<number | null>(null);
+  const lastFontStudioSignatureRef = useRef<string>("");
+
+  useEffect(() => {
+    const hydrated = readFontStudioState(fontStudioUid);
+    setFontStudioState(hydrated);
+    lastFontStudioSignatureRef.current = "";
+    if (!fontStudioUid) {
+      setFontStudioCloudStatus("local");
+    }
+
+    let cancelled = false;
+    const owner = fontStudioUid || "local";
+    (async () => {
+      for (const font of hydrated.fonts) {
+        if (cancelled) return;
+        const binary = await loadUserFontBinary(owner, font.id);
+        if (binary && !cancelled) {
+          await registerFontFaceInBrowser(font, binary);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fontStudioUid]);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.style.setProperty(
+        "--journal-default-font",
+        fontStudioState.defaultFontFamily
+      );
+    }
+  }, [fontStudioState.defaultFontFamily]);
+
+  const scheduleFontStudioCloudSync = (nextState: FontStudioState, uid: string) => {
+    if (!isFirestoreHealthy()) {
+      setFontStudioCloudStatus("local");
+      return;
+    }
+    const payload = extractCloudFontStudioPayload(nextState);
+    const { updatedAt: _ts, ...comparable } = payload;
+    const sig = JSON.stringify(comparable);
+    if (sig === lastFontStudioSignatureRef.current) return;
+
+    if (fontStudioSyncTimerRef.current) {
+      window.clearTimeout(fontStudioSyncTimerRef.current);
+    }
+    setFontStudioCloudStatus("syncing");
+    fontStudioSyncTimerRef.current = window.setTimeout(() => {
+      if (!isFirestoreHealthy()) {
+        setFontStudioCloudStatus("local");
+        return;
+      }
+      saveUserFontStudioSettingsToFirestore(uid, payload)
+        .then(() => {
+          lastFontStudioSignatureRef.current = sig;
+          setFontStudioCloudStatus("synced");
+        })
+        .catch((err) => {
+          if (isCloudOfflineError(err)) {
+            setIsCloudOffline(true);
+            setFontStudioCloudStatus("local");
+          } else {
+            console.error("Failed to sync Font Studio presets:", err);
+            setFontStudioCloudStatus("local");
+          }
+        });
+    }, 1200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (fontStudioSyncTimerRef.current) {
+        window.clearTimeout(fontStudioSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleUpdateFontStudioState = (next: FontStudioState) => {
+    const saved = writeFontStudioState(next, fontStudioUid);
+    setFontStudioState(saved);
+    if (fontStudioUid) {
+      scheduleFontStudioCloudSync(saved, fontStudioUid);
+    }
+  };
+
+  const handleOpenFontStudio = (subTab: FontStudioSubTab = "design") => {
+    setFontStudioInitialTab(subTab);
+    setActiveTab("fonts");
+  };
 
   // Load custom templates list
   const [templates, setTemplates] = useState<JournalTemplate[]>(() => {
@@ -270,6 +473,210 @@ export default function App() {
     const saved = localStorage.getItem("wellness_entries");
     return saved ? JSON.parse(saved) : [];
   });
+
+  // Load daily mood check-ins
+  const [moodCheckIns, setMoodCheckIns] = useState<DailyMoodCheckIn[]>(() =>
+    readLocalMoodCheckIns()
+  );
+
+  useEffect(() => {
+    writeLocalMoodCheckIns(moodCheckIns);
+  }, [moodCheckIns]);
+
+  const hasCheckedInToday = useMemo(
+    () => Boolean(getTodayMoodCheckIn(moodCheckIns)),
+    [moodCheckIns]
+  );
+
+  const hasJournaledToday = useMemo(() => {
+    const todayKey = toLocalDateKey(new Date());
+    return entries.some(
+      (entry) => parseEntryLocalDateKey(entry.timestamp) === todayKey
+    );
+  }, [entries]);
+
+  const [dismissedReminderKeys, setDismissedReminderKeys] = useState<string[]>(
+    () => readDismissedReminderKeys()
+  );
+  const [dueReminders, setDueReminders] = useState<DueReminderAlert[]>([]);
+  const [testReminderBanner, setTestReminderBanner] =
+    useState<DueReminderAlert | null>(null);
+  const browserNotifiedKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const runEvaluation = () => {
+      const normalized = normalizeNotificationReminders(settings.reminders);
+      const nextDue = evaluateDueReminders({
+        reminders: normalized,
+        hasCheckedInToday,
+        hasJournaledToday,
+        dismissedKeys: dismissedReminderKeys,
+      });
+      setDueReminders(nextDue);
+
+      if (
+        (normalized.deliveryChannel === "browser" ||
+          normalized.deliveryChannel === "both") &&
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        window.Notification.permission === "granted"
+      ) {
+        for (const alert of nextDue) {
+          if (browserNotifiedKeysRef.current.has(alert.key)) continue;
+          browserNotifiedKeysRef.current.add(alert.key);
+          try {
+            new window.Notification(alert.title, { body: alert.body });
+          } catch {
+            // Ignore browser Notification failures in restricted iframes
+          }
+        }
+      }
+    };
+
+    runEvaluation();
+    const timer = window.setInterval(runEvaluation, 30000);
+    return () => window.clearInterval(timer);
+  }, [
+    settings.reminders,
+    hasCheckedInToday,
+    hasJournaledToday,
+    dismissedReminderKeys,
+  ]);
+
+  const handleDismissReminder = (alert: DueReminderAlert) => {
+    if (testReminderBanner && testReminderBanner.key === alert.key) {
+      setTestReminderBanner(null);
+      return;
+    }
+    setDismissedReminderKeys(markReminderDismissed(alert.key));
+  };
+
+  const handleTriggerTestReminder = (kind: "mood" | "journal") => {
+    const normalized = normalizeNotificationReminders(settings.reminders);
+    const todayKey = toLocalDateKey(new Date());
+    const scheduledTime =
+      kind === "mood"
+        ? normalized.moodCheckInTime
+        : normalized.journalReflectionTime;
+    setTestReminderBanner({
+      kind,
+      key: `test:${kind}:${Date.now()}`,
+      dateKey: todayKey,
+      scheduledTime,
+      title:
+        kind === "mood"
+          ? "Test · Daily Mood Check-In"
+          : "Test · Daily Reflection Habit",
+      body:
+        kind === "mood"
+          ? `Scheduled for ${formatReminderTime12h(scheduledTime)} · Capture how you're arriving today.`
+          : `Scheduled for ${formatReminderTime12h(scheduledTime)} · Write a reflection to keep your streak alive.`,
+    });
+  };
+
+  const [settingsRequestedTab, setSettingsRequestedTab] =
+    useState<SettingsTabId | null>(null);
+  const [merchantConfig, setMerchantConfig] = useState<MerchantPaymentConfig>(
+    () => readLocalMerchantPaymentConfig()
+  );
+  const [customerMembership, setCustomerMembership] =
+    useState<CustomerMembership>(() => readLocalCustomerMembership());
+  const [paymentReceipts, setPaymentReceipts] = useState<PaymentReceipt[]>(() =>
+    readLocalPaymentReceipts(null)
+  );
+
+  useEffect(() => {
+    setPaymentReceipts(readLocalPaymentReceipts(fontStudioUid));
+  }, [fontStudioUid]);
+
+  useEffect(() => {
+    writeLocalMerchantPaymentConfig(merchantConfig);
+  }, [merchantConfig]);
+
+  useEffect(() => {
+    writeLocalCustomerMembership(customerMembership);
+  }, [customerMembership]);
+
+  useEffect(() => {
+    writeLocalPaymentReceipts(paymentReceipts, fontStudioUid);
+  }, [paymentReceipts, fontStudioUid]);
+
+  // Switch gracefully to offline/local mode if Firestore trips an internal SDK assertion
+  useEffect(() => {
+    return subscribeFirestoreAssertionFailure(() => {
+      setIsCloudOffline(true);
+      setIsSyncing(false);
+    });
+  }, []);
+
+  // Load public membership checkout config (/appConfig/membership) via one-time read
+  useEffect(() => {
+    let cancelled = false;
+    if (!isFirestoreHealthy()) return;
+
+    fetchMerchantPaymentConfig()
+      .then((cloudConfig) => {
+        if (!cancelled && cloudConfig.isConfigured) {
+          setMerchantConfig(cloudConfig);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudRetryTick]);
+
+  const handleSaveMerchantConfig = async (nextConfig: MerchantPaymentConfig) => {
+    setMerchantConfig(nextConfig);
+    if (user && isMerchantAdminEmail(user.email)) {
+      try {
+        await saveMerchantPaymentConfigToFirestore(user.uid, nextConfig);
+      } catch (err) {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          throw err;
+        }
+      }
+    }
+  };
+
+  const handleSaveCustomerMembership = async (
+    nextMembership: CustomerMembership
+  ) => {
+    setCustomerMembership(nextMembership);
+    if (user) {
+      try {
+        await saveUserMembershipToFirestore(user.uid, nextMembership);
+      } catch (err) {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          throw err;
+        }
+      }
+    }
+  };
+
+  const handleSavePaymentReceipt = async (receipt: PaymentReceipt) => {
+    setPaymentReceipts((prev) => mergePaymentReceipts([receipt, ...prev], []));
+    if (user) {
+      try {
+        await saveUserPaymentReceiptToFirestore(user.uid, receipt);
+      } catch (err) {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          console.error("Failed to sync payment receipt:", err);
+        }
+      }
+    }
+  };
 
   // Listen for Firebase Auth Changes
   useEffect(() => {
@@ -294,22 +701,51 @@ export default function App() {
     return () => window.removeEventListener("online", handleOnline);
   }, [user]);
 
-  // Sync with Firestore when authenticated user is present
+  // Sync with Firestore when authenticated user is present (keyed on primitive uid)
+  const activeUserUid = user?.uid ?? null;
   useEffect(() => {
-    if (!user) return;
+    if (!user || !activeUserUid) return;
+    if (!isFirestoreHealthy()) {
+      setIsCloudOffline(true);
+      setIsSyncing(false);
+      return;
+    }
 
     let isCancelled = false;
+    let unsubProfile: (() => void) | undefined;
     let unsubEntries: (() => void) | undefined;
     let unsubTemplates: (() => void) | undefined;
+    let unsubMoodCheckIns: (() => void) | undefined;
+    let unsubMembership: (() => void) | undefined;
+    let unsubFontStudio: (() => void) | undefined;
+    let unsubReceipts: (() => void) | undefined;
+    const pendingBackupTimers: number[] = [];
     let initialEntriesSynced = false;
+    let initialProfileSynced = false;
+    let initialCheckInsSynced = false;
+
+    const scheduleBackup = (task: () => Promise<void>) => {
+      const timerId = window.setTimeout(() => {
+        if (isCancelled || !isFirestoreHealthy()) return;
+        task().catch((err) => {
+          if (isCloudOfflineError(err)) {
+            if (!isCancelled) setIsCloudOffline(true);
+          } else {
+            console.error("Initial local-to-cloud backup failed:", err);
+          }
+        });
+      }, 0);
+      pendingBackupTimers.push(timerId);
+    };
 
     const startCloudSync = async () => {
       setIsSyncing(true);
       try {
         await reconnectFirestoreNetwork();
+        if (isCancelled || !isFirestoreHealthy()) return;
         // Ensure parent /users/{userId} Master Gate exists before subcollection reads/writes
         const profileStatus = await ensureUserProfile(user);
-        if (isCancelled) return;
+        if (isCancelled || !isFirestoreHealthy()) return;
 
         if (profileStatus === "offline") {
           setIsCloudOffline(true);
@@ -319,30 +755,72 @@ export default function App() {
 
         setIsCloudOffline(false);
 
+        unsubProfile = subscribeUserProfile(
+          activeUserUid,
+          (prefs) => {
+            if (isCancelled) return;
+            if (
+              prefs.dailyWellnessGoal !== undefined ||
+              prefs.dailyWellnessGoalFocus !== undefined
+            ) {
+              initialProfileSynced = true;
+              setSettings((prev) => ({
+                ...prev,
+                dailyWellnessGoal:
+                  prefs.dailyWellnessGoal ?? prev.dailyWellnessGoal,
+                dailyWellnessGoalFocus:
+                  prefs.dailyWellnessGoalFocus ?? prev.dailyWellnessGoalFocus,
+              }));
+            } else if (!initialProfileSynced) {
+              initialProfileSynced = true;
+              const rawLocalSettings = localStorage.getItem("app_settings");
+              if (rawLocalSettings) {
+                try {
+                  const parsedLocal = JSON.parse(rawLocalSettings);
+                  const localGoal = normalizeDailyWellnessGoal(parsedLocal?.dailyWellnessGoal);
+                  const localFocus = normalizeDailyWellnessGoalFocus(parsedLocal?.dailyWellnessGoalFocus);
+                  if (localGoal !== 1 || localFocus.length > 0) {
+                    scheduleBackup(() =>
+                      updateUserDailyWellnessGoalInFirestore(activeUserUid, localGoal, localFocus)
+                    );
+                  }
+                } catch {
+                  // Ignore malformed local settings
+                }
+              }
+            }
+          },
+          (err) => {
+            if (isCloudOfflineError(err)) {
+              setIsCloudOffline(true);
+            } else {
+              console.error("Cloud profile sync error:", err);
+            }
+          }
+        );
+
         unsubEntries = subscribeUserEntries(
-          user.uid,
-          async (cloudEntries) => {
+          activeUserUid,
+          (cloudEntries) => {
             if (isCancelled) return;
             setIsCloudOffline(false);
             if (!initialEntriesSynced) {
               initialEntriesSynced = true;
-              // If user wrote local entries prior to first sign-in and cloud is empty, back them up
+              // If user wrote local entries prior to first sign-in and cloud is empty, back them up outside onSnapshot
               if (cloudEntries.length === 0) {
                 const rawLocal = localStorage.getItem("wellness_entries");
-                const localItems: JournalEntry[] = rawLocal ? JSON.parse(rawLocal) : [];
-                if (localItems.length > 0) {
-                  try {
-                    for (const item of localItems) {
-                      await saveUserEntryToFirestore(user.uid, item);
-                    }
-                    return;
-                  } catch (seedErr) {
-                    if (isCloudOfflineError(seedErr)) {
-                      setIsCloudOffline(true);
-                    } else {
-                      console.error("Initial local-to-cloud backup failed:", seedErr);
-                    }
+                try {
+                  const localItems: JournalEntry[] = rawLocal ? JSON.parse(rawLocal) : [];
+                  if (localItems.length > 0) {
+                    scheduleBackup(async () => {
+                      for (const item of localItems) {
+                        if (isCancelled || !isFirestoreHealthy()) break;
+                        await saveUserEntryToFirestore(activeUserUid, item);
+                      }
+                    });
                   }
+                } catch {
+                  // Ignore malformed local entries
                 }
               }
             }
@@ -360,7 +838,7 @@ export default function App() {
         );
 
         unsubTemplates = subscribeUserTemplates(
-          user.uid,
+          activeUserUid,
           (cloudTemplates) => {
             if (!isCancelled) {
               setTemplates(cloudTemplates);
@@ -371,6 +849,116 @@ export default function App() {
               setIsCloudOffline(true);
             } else {
               console.error("Cloud template sync error:", err);
+            }
+          }
+        );
+
+        unsubMoodCheckIns = subscribeUserMoodCheckIns(
+          activeUserUid,
+          (cloudCheckIns) => {
+            if (isCancelled) return;
+            setIsCloudOffline(false);
+            if (!initialCheckInsSynced) {
+              initialCheckInsSynced = true;
+              const localCheckIns = readLocalMoodCheckIns();
+              if (localCheckIns.length > 0) {
+                const cloudByDate = new Map(
+                  cloudCheckIns.map((item) => [item.dateKey, item])
+                );
+                const toBackup = localCheckIns.filter((localItem) => {
+                  const cloudItem = cloudByDate.get(localItem.dateKey);
+                  const localTime = new Date(localItem.recordedAt).getTime();
+                  const cloudTime = cloudItem
+                    ? new Date(cloudItem.recordedAt).getTime()
+                    : -1;
+                  return (
+                    !cloudItem ||
+                    (!Number.isNaN(localTime) &&
+                      (Number.isNaN(cloudTime) || localTime > cloudTime))
+                  );
+                });
+                if (toBackup.length > 0) {
+                  scheduleBackup(async () => {
+                    for (const localItem of toBackup) {
+                      if (isCancelled || !isFirestoreHealthy()) break;
+                      await saveUserMoodCheckInToFirestore(activeUserUid, localItem);
+                    }
+                  });
+                }
+              }
+            }
+            setMoodCheckIns((prev) => mergeMoodCheckIns(prev, cloudCheckIns));
+          },
+          (err) => {
+            if (isCloudOfflineError(err)) {
+              setIsCloudOffline(true);
+            } else {
+              console.error("Cloud mood check-in sync error:", err);
+            }
+          }
+        );
+
+        unsubMembership = subscribeUserMembership(
+          activeUserUid,
+          (cloudMembership) => {
+            if (!isCancelled && cloudMembership.planId !== "free") {
+              setCustomerMembership(cloudMembership);
+            }
+          },
+          (err) => {
+            if (isCloudOfflineError(err)) {
+              setIsCloudOffline(true);
+            } else {
+              console.error("Cloud membership sync error:", err);
+            }
+          }
+        );
+
+        unsubFontStudio = subscribeUserFontStudioSettings(
+          activeUserUid,
+          (cloudFontStudio) => {
+            if (isCancelled) return;
+            if (!cloudFontStudio) {
+              setFontStudioCloudStatus("synced");
+              return;
+            }
+            const localNow = readFontStudioState(activeUserUid);
+            const merged = mergeCloudFontStudioState(
+              localNow,
+              cloudFontStudio,
+              activeUserUid
+            );
+            const payload = extractCloudFontStudioPayload(merged);
+            const { updatedAt: _ts, ...comparable } = payload;
+            lastFontStudioSignatureRef.current = JSON.stringify(comparable);
+            writeFontStudioState(merged, activeUserUid);
+            setFontStudioState(merged);
+            setFontStudioCloudStatus("synced");
+          },
+          (err) => {
+            if (isCloudOfflineError(err)) {
+              setIsCloudOffline(true);
+              setFontStudioCloudStatus("local");
+            } else {
+              console.error("Cloud Font Studio sync error:", err);
+              setFontStudioCloudStatus("local");
+            }
+          }
+        );
+
+        unsubReceipts = subscribeUserPaymentReceipts(
+          activeUserUid,
+          (cloudReceipts) => {
+            if (isCancelled) return;
+            setPaymentReceipts((prev) =>
+              mergePaymentReceipts(prev, cloudReceipts)
+            );
+          },
+          (err) => {
+            if (isCloudOfflineError(err)) {
+              setIsCloudOffline(true);
+            } else {
+              console.error("Cloud payment receipt sync error:", err);
             }
           }
         );
@@ -394,10 +982,17 @@ export default function App() {
 
     return () => {
       isCancelled = true;
+      pendingBackupTimers.forEach((id) => window.clearTimeout(id));
+      if (unsubProfile) unsubProfile();
       if (unsubEntries) unsubEntries();
       if (unsubTemplates) unsubTemplates();
+      if (unsubMoodCheckIns) unsubMoodCheckIns();
+      if (unsubMembership) unsubMembership();
+      if (unsubFontStudio) unsubFontStudio();
+      if (unsubReceipts) unsubReceipts();
     };
-  }, [user, cloudRetryTick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUserUid, cloudRetryTick]);
 
   // AI Summaries & Coach responses state
   const [lifeStory, setLifeStory] = useState("Start logging patterns across your calling comparison grid and habit trackers to see your narrative map organize.");
@@ -578,6 +1173,24 @@ export default function App() {
     );
   };
 
+  const handleRecordMoodCheckIn = (
+    emotion: CoreMoodEmotion,
+    intensity: number,
+    note: string
+  ) => {
+    const nextCheckIn = createDailyMoodCheckIn(emotion, { intensity, note });
+    setMoodCheckIns((prev) => upsertDailyMoodCheckIn(prev, nextCheckIn));
+    if (user) {
+      saveUserMoodCheckInToFirestore(user.uid, nextCheckIn).catch((err) => {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          console.error("Failed to sync daily mood check-in to cloud:", err);
+        }
+      });
+    }
+  };
+
   // Compile full entries
   const handleSaveEntry = async () => {
     setValidationError(null);
@@ -633,6 +1246,7 @@ export default function App() {
         sentiment: analysis.sentiment,
         moodTags: mergedMoodTags,
         summary: analysis.summary,
+        isRead: false,
         ...detailsInput,
       };
 
@@ -689,6 +1303,7 @@ export default function App() {
         sentiment: fallback.inferredSentiment,
         moodTags: fallbackMoodTags,
         summary: fallback.fallbackSummary,
+        isRead: false,
         ...detailsInput,
       };
       setEntries(prev => [offlineEntry, ...prev]);
@@ -807,6 +1422,62 @@ export default function App() {
     }
   };
 
+  const handleToggleReadLater = (id: string) => {
+    const target = entries.find((e) => e.id === id);
+    if (!target) return;
+    const nextReadLater = !target.readLater;
+    setEntries((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, readLater: nextReadLater } : e))
+    );
+    if (user) {
+      updateUserEntryReadLaterInFirestore(user.uid, target, nextReadLater).catch((err) => {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          console.error("Failed to sync Read Later bookmark to cloud:", err);
+        }
+      });
+    }
+  };
+
+  const handleToggleReadStatus = (id: string) => {
+    const target = entries.find((e) => e.id === id);
+    if (!target) return;
+    const nextIsRead = !target.isRead;
+    setEntries((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, isRead: nextIsRead } : e))
+    );
+    if (user) {
+      updateUserEntryReadStatusInFirestore(user.uid, target, nextIsRead).catch((err) => {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          console.error("Failed to sync read status to cloud:", err);
+        }
+      });
+    }
+  };
+
+  const handleSaveAudioNote = (
+    id: string,
+    audioNote: JournalAudioNote | undefined
+  ) => {
+    const target = entries.find((e) => e.id === id);
+    if (!target) return;
+    setEntries((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, audioNote } : e))
+    );
+    if (user) {
+      updateUserEntryAudioNoteInFirestore(user.uid, target, audioNote).catch((err) => {
+        if (isCloudOfflineError(err)) {
+          setIsCloudOffline(true);
+        } else {
+          console.error("Failed to sync audio note to cloud:", err);
+        }
+      });
+    }
+  };
+
   const handleGenerateEntrySummary = async (targetEntry: JournalEntry) => {
     if (hasGeneratedSummary(targetEntry.summary)) {
       return;
@@ -885,31 +1556,32 @@ export default function App() {
       />
       
       {/* Top Premium Navbar */}
-      <nav className="app-themed-nav fixed top-0 left-0 right-0 z-40 bg-white/80 dark:bg-[#07090D]/80 backdrop-blur-md border-b border-gray-100 dark:border-neutral-900 px-6 py-4">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
+      <nav className="app-themed-nav fixed top-0 left-0 right-0 z-40 bg-white/85 dark:bg-[#07090D]/85 backdrop-blur-md border-b border-gray-100 dark:border-neutral-900 px-3.5 sm:px-6 py-3 sm:py-4">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2.5">
           
-          <div className="flex items-center gap-2.5">
-            <span className="p-2 bg-emerald-600 rounded-xl text-white block">
-              <BookOpen className="w-5 h-5" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="p-1.5 sm:p-2 bg-emerald-600 rounded-xl text-white block shrink-0">
+              <BookOpen className="w-4 h-4 sm:w-5 sm:h-5" />
             </span>
-            <div>
-              <h1 className="text-sm font-bold tracking-tight font-sans text-neutral-800 dark:text-white">
+            <div className="min-w-0">
+              <h1 className="text-xs sm:text-sm font-bold tracking-tight font-sans text-neutral-800 dark:text-white truncate">
                 Synergistic Journaling System
               </h1>
-              <span className="text-[10px] text-neutral-400 font-mono tracking-wider uppercase block">
+              <span className="hidden sm:block text-[10px] text-neutral-400 font-mono tracking-wider uppercase truncate">
                 Subconscious Analysis Engine
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             
-            {/* Nav switcher */}
-            <div className="bg-gray-55 dark:bg-neutral-900 border border-gray-100 dark:border-neutral-850 p-1 rounded-2xl flex gap-1">
+            {/* Desktop Nav switcher (mobile uses fixed bottom tab bar) */}
+            <div className="hidden md:flex bg-gray-55 dark:bg-neutral-900 border border-gray-100 dark:border-neutral-850 p-1 rounded-2xl gap-1">
               {[
-                { id: 'journal', label: 'Journal Workspace', icon: BookOpen },
-                { id: 'dashboard', label: 'Bento Dashboard', icon: Layout },
-                { id: 'studio', label: 'Template Studio', icon: Settings },
+                { id: 'journal', label: 'Journal', icon: BookOpen },
+                { id: 'dashboard', label: 'Dashboard', icon: Layout },
+                { id: 'studio', label: 'Templates', icon: Settings },
+                { id: 'fonts', label: 'Fonts', icon: Type },
                 { id: 'settings', label: 'Settings', icon: SlidersHorizontal }
               ].map(t => {
                 const isActive = activeTab === t.id;
@@ -917,16 +1589,17 @@ export default function App() {
                 return (
                   <button
                     key={t.id}
+                    type="button"
                     onClick={() => setActiveTab(t.id as any)}
                     className={cn(
-                      "flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer",
+                      "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0",
                       isActive 
                         ? "bg-white dark:bg-[#121620] text-neutral-805 dark:text-neutral-100 shadow-xs border border-gray-100/30 dark:border-neutral-800" 
                         : "text-neutral-450 hover:text-neutral-800 dark:hover:text-neutral-250 hover:bg-neutral-100/50 dark:hover:bg-neutral-850"
                     )}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">{t.label}</span>
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t.label}</span>
                   </button>
                 );
               })}
@@ -1023,18 +1696,34 @@ export default function App() {
             )}
 
             <button
+              type="button"
+              data-testid="nav-membership-btn"
+              onClick={() => {
+                setSettingsRequestedTab("membership");
+                setActiveTab("settings");
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 border border-gray-200 dark:border-neutral-800 rounded-xl text-xs font-semibold text-neutral-700 dark:text-neutral-200 bg-white/80 hover:border-emerald-400 dark:bg-[#0E1017] dark:hover:border-emerald-600 transition-all cursor-pointer shadow-2xs shrink-0 whitespace-nowrap"
+              title="View ₹9/month customer membership and owner payment setup"
+            >
+              <BadgeIndianRupee className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline font-mono tabular-nums">₹9/mo Plus</span>
+            </button>
+
+            <button
               onClick={() => setIsArchivalModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/80 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/60 transition-all cursor-pointer shadow-2xs shrink-0"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/80 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/60 transition-all cursor-pointer shadow-2xs shrink-0"
               title="Export all journal entries as a CSV or JSON file for local archival"
+              aria-label="Export journal entries"
             >
               <Archive className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Export</span>
+              <span className="hidden sm:inline">Export</span>
             </button>
 
             <button 
               onClick={() => window.print()}
-              className="p-2 border border-gray-100 dark:border-neutral-800 rounded-xl text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-250 bg-white dark:bg-[#0E1017]"
+              className="hidden sm:inline-flex p-2 border border-gray-100 dark:border-neutral-800 rounded-xl text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-250 bg-white dark:bg-[#0E1017] cursor-pointer"
               title="Print Notebook Grid"
+              aria-label="Print notebook grid"
             >
               <Printer className="w-3.5 h-3.5" />
             </button>
@@ -1052,9 +1741,131 @@ export default function App() {
         </div>
       </nav>
 
-      <main className="relative z-10 max-w-6xl mx-auto px-4 pt-24 pb-20">
+      <main className="relative z-10 max-w-6xl mx-auto px-3.5 sm:px-4 pt-20 sm:pt-24 pb-28 md:pb-20">
+        {(() => {
+          const channel = normalizeNotificationReminders(
+            settings.reminders
+          ).deliveryChannel;
+          const allowInApp = channel === "in-app" || channel === "both";
+          const activeBanner =
+            testReminderBanner ??
+            (allowInApp && activeTab === "journal" ? dueReminders[0] ?? null : null);
+
+          if (!activeBanner) return null;
+
+          return (
+            <div
+              data-testid="active-reminder-banner"
+              role="status"
+              className="mb-5 px-4 py-3 rounded-2xl bg-white dark:bg-[#0E1017] border border-emerald-200/80 dark:border-emerald-800/60 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left"
+            >
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                    {activeBanner.title}
+                  </div>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                    {activeBanner.body}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("journal");
+                    if (testReminderBanner) {
+                      setTestReminderBanner(null);
+                    }
+                    window.setTimeout(() => {
+                      const targetId =
+                        activeBanner.kind === "journal"
+                          ? "synthesizer-notes-textarea"
+                          : "daily-mood-checkin-widget";
+                      const el = document.getElementById(targetId);
+                      if (el) {
+                        el.scrollIntoView({
+                          behavior: "smooth",
+                          block: "center",
+                        });
+                        if (activeBanner.kind === "journal") {
+                          el.focus();
+                        }
+                      }
+                    }, 50);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {activeBanner.kind === "mood"
+                    ? "Open Check-In"
+                    : "Write Reflection"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="dismiss-reminder-banner-btn"
+                  onClick={() => handleDismissReminder(activeBanner)}
+                  aria-label="Dismiss reminder"
+                  className="p-1.5 rounded-xl text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-gray-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {activeTab === "journal" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 mb-6 items-stretch">
+              <div id="daily-mood-checkin-widget" className="lg:col-span-7">
+                <DailyMoodCheckInWidget
+                  checkIns={moodCheckIns}
+                  onRecordCheckIn={handleRecordMoodCheckIn}
+                  onApplyMoodTagToDraft={handleToggleDraftTag}
+                  draftMoodTags={draftMoodTags}
+                />
+              </div>
+              <div className="lg:col-span-5">
+                <DailyStreakCounterWidget
+                  entries={entries}
+                  dailyWellnessGoal={settings.dailyWellnessGoal}
+                  activeDateKey={
+                    sidebarDateRange.preset === "CUSTOM" &&
+                    sidebarDateRange.startDate &&
+                    sidebarDateRange.startDate === sidebarDateRange.endDate
+                      ? sidebarDateRange.startDate
+                      : null
+                  }
+                  onSelectDate={(dateKey) => {
+                    const isSameDay =
+                      sidebarDateRange.preset === "CUSTOM" &&
+                      sidebarDateRange.startDate === dateKey &&
+                      sidebarDateRange.endDate === dateKey;
+                    setSidebarDateRange(
+                      isSameDay
+                        ? EMPTY_DATE_RANGE
+                        : {
+                            preset: "CUSTOM",
+                            startDate: dateKey,
+                            endDate: dateKey,
+                          }
+                    );
+                  }}
+                  onStartTodayEntry={() => {
+                    const el = document.getElementById("synthesizer-notes-textarea");
+                    if (el) {
+                      el.scrollIntoView({ behavior: "smooth", block: "center" });
+                      el.focus();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             
             {/* Column Left: Visual Draft entry Form */}
             <div className="lg:col-span-7 space-y-6">
@@ -1324,9 +2135,20 @@ export default function App() {
               onDelete={handleDeleteEntry}
               onDuplicate={handleDuplicateEntry}
               onToggleFavorite={handleToggleFavorite}
+              onToggleReadLater={handleToggleReadLater}
+              onToggleReadStatus={handleToggleReadStatus}
+              onSaveAudioNote={handleSaveAudioNote}
               onGenerateSummary={handleGenerateEntrySummary}
               selectedTags={sidebarSelectedTags}
               onSelectedTagsChange={setSidebarSelectedTags}
+              dateRange={sidebarDateRange}
+              onDateRangeChange={setSidebarDateRange}
+              dailyWellnessGoal={settings.dailyWellnessGoal}
+              dailyWellnessGoalFocus={settings.dailyWellnessGoalFocus}
+              onUpdateDailyWellnessGoal={handleUpdateDailyWellnessGoal}
+              readingSpeed={settings.readingSpeed}
+              dailyReadingGoalMinutes={settings.dailyReadingGoalMinutes}
+              onExportDesign={(entry) => setDesignExportEntry(entry)}
             />
 
             {/* Floating Action Button for Voice Dictation into Synthesizer Notes */}
@@ -1339,6 +2161,7 @@ export default function App() {
             />
 
           </div>
+          </>
         )}
 
         {/* Analytics Dashboard Visualizers tab */}
@@ -1348,6 +2171,11 @@ export default function App() {
             onGenerateWeeklyReview={handleGenerateWeeklyReview}
             isGeneratingWeekly={isGeneratingWeekly}
             weeklyReviewText={weeklyReviewText}
+            dailyWellnessGoal={settings.dailyWellnessGoal}
+            dailyWellnessGoalFocus={settings.dailyWellnessGoalFocus}
+            dailyReadingGoalMinutes={settings.dailyReadingGoalMinutes}
+            readingSpeed={settings.readingSpeed}
+            onUpdateDailyWellnessGoal={handleUpdateDailyWellnessGoal}
           />
         )}
 
@@ -1356,6 +2184,20 @@ export default function App() {
           <TemplateStudio
             templates={templates}
             onUpdateTemplates={handleUpdateTemplates}
+          />
+        )}
+
+        {/* Custom Typography & Creative Journal Export Studio */}
+        {activeTab === "fonts" && (
+          <FontStudioView
+            entries={entries}
+            state={fontStudioState}
+            onUpdateState={handleUpdateFontStudioState}
+            onOpenExportModal={(entry) => setDesignExportEntry(entry)}
+            ownerUid={fontStudioUid}
+            readingSpeed={settings.readingSpeed}
+            initialSubTab={fontStudioInitialTab}
+            cloudSyncStatus={fontStudioCloudStatus}
           />
         )}
 
@@ -1374,9 +2216,58 @@ export default function App() {
             onClearAllData={handleClearAllData}
             onSignIn={async () => { await signInWithGoogle(); }}
             onSignOut={signOutUser}
+            hasCheckedInToday={hasCheckedInToday}
+            hasJournaledToday={hasJournaledToday}
+            onTriggerTestReminder={handleTriggerTestReminder}
+            merchantConfig={merchantConfig}
+            customerMembership={customerMembership}
+            receipts={paymentReceipts}
+            onSaveMerchantConfig={handleSaveMerchantConfig}
+            onSaveCustomerMembership={handleSaveCustomerMembership}
+            onSavePaymentReceipt={handleSavePaymentReceipt}
+            requestedTab={settingsRequestedTab}
+            onClearRequestedTab={() => setSettingsRequestedTab(null)}
           />
         )}
       </main>
+
+      {/* Fixed Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        data-testid="mobile-bottom-nav"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#07090D]/95 backdrop-blur-md border-t border-gray-200/80 dark:border-neutral-800/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] print:hidden"
+      >
+        <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
+          {[
+            { id: 'journal', label: 'Journal', icon: BookOpen },
+            { id: 'dashboard', label: 'Dashboard', icon: Layout },
+            { id: 'studio', label: 'Templates', icon: Settings },
+            { id: 'fonts', label: 'Fonts', icon: Type },
+            { id: 'settings', label: 'Settings', icon: SlidersHorizontal }
+          ].map((item) => {
+            const isActive = activeTab === item.id;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                data-testid={`mobile-nav-${item.id}`}
+                onClick={() => setActiveTab(item.id as any)}
+                className={cn(
+                  "flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-bold transition-colors cursor-pointer",
+                  isActive
+                    ? "text-emerald-700 dark:text-emerald-400 bg-emerald-50/80 dark:bg-emerald-950/35"
+                    : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200"
+                )}
+              >
+                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-full">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       <LocalArchivalModal
         isOpen={isArchivalModalOpen}
@@ -1385,6 +2276,34 @@ export default function App() {
         onOpenAdvancedSettings={() => {
           setActiveTab("settings");
         }}
+        onOpenPdfExport={() => setIsArchivalPdfModalOpen(true)}
+      />
+
+      <PdfExportModal
+        isOpen={isArchivalPdfModalOpen}
+        onClose={() => setIsArchivalPdfModalOpen(false)}
+        entries={entries}
+        readingSpeed={settings.readingSpeed}
+        onOpenDesignStudio={(selected) => {
+          setIsArchivalPdfModalOpen(false);
+          const fallback = selected || entries[0];
+          if (fallback) {
+            setDesignExportEntry(fallback);
+          } else {
+            handleOpenFontStudio("design");
+          }
+        }}
+      />
+
+      <DesignExportModal
+        isOpen={Boolean(designExportEntry)}
+        onClose={() => setDesignExportEntry(null)}
+        entry={designExportEntry}
+        fontStudioState={fontStudioState}
+        onUpdateFontStudioState={handleUpdateFontStudioState}
+        onOpenFontStudio={handleOpenFontStudio}
+        ownerUid={fontStudioUid}
+        readingSpeed={settings.readingSpeed}
       />
     </div>
   );

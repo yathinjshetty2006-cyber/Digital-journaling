@@ -2,6 +2,7 @@ import { JournalCategory, JournalEntry } from "./types";
 
 export type SentimentFilter = "ALL" | "positive" | "neutral" | "negative";
 export type CategoryFilter = "ALL" | JournalCategory;
+export type EntrySortOrder = "newest" | "oldest" | "relevant";
 
 export type DatePresetId =
   | "ALL"
@@ -30,7 +31,10 @@ export interface ReflectionFilterCriteria {
   selectedCategory: CategoryFilter;
   selectedSentiment: SentimentFilter;
   favoritesOnly?: boolean;
+  readLaterOnly?: boolean;
+  unreadOnly?: boolean;
   dateRange?: DateRangeFilter;
+  sortOrder?: EntrySortOrder;
 }
 
 export interface TagOption {
@@ -49,12 +53,74 @@ export function normalizeTag(rawTag: string): string {
 }
 
 /**
+ * Filters a list of tag options by a quick-search query string,
+ * matching either the normalized '#tag' or bare tag name case-insensitively.
+ */
+export function filterTagOptions(tags: TagOption[], query: string): TagOption[] {
+  const normalizedQuery = query.trim().toLowerCase().replace(/^#+/, "");
+  if (!normalizedQuery) return tags;
+  return tags.filter((item) => {
+    const lowerTag = item.tag.toLowerCase();
+    const bareTag = lowerTag.startsWith("#") ? lowerTag.slice(1) : lowerTag;
+    return lowerTag.includes(normalizedQuery) || bareTag.includes(normalizedQuery);
+  });
+}
+
+/**
+ * Computes the canonical display title rendered on EntryCard and EntryFullScreenModal.
+ */
+export function getEntryDisplayTitle(entry: JournalEntry): string {
+  if (entry.category === "Dream") {
+    return entry.dreamDetails?.title?.trim()
+      ? `Dream: ${entry.dreamDetails.title.trim()}`
+      : "Dream Reflection";
+  }
+  if (entry.category === "SWOT") {
+    return entry.swotDetails?.objective?.trim()
+      ? `Strategic SWOT: ${entry.swotDetails.objective.trim()}`
+      : "Strategic SWOT Analysis";
+  }
+  if (entry.category === "Decision") {
+    return entry.decisionDetails?.decisionTitle?.trim()
+      ? `Decision: ${entry.decisionDetails.decisionTitle.trim()}`
+      : "Weighted Decision Matrix";
+  }
+  if (entry.category === "Calling") {
+    return "Present vs Past Calling Analysis";
+  }
+  if (entry.category === "Habit") {
+    return entry.habitDetails?.habitName?.trim()
+      ? `Habit Loop: ${entry.habitDetails.habitName.trim()}`
+      : "Habit Loop & Trigger Map";
+  }
+  return "Gratitude Reflection Log";
+}
+
+/**
+ * Extracts normalized search highlight tokens from a user query string.
+ */
+export function extractSearchTokens(searchQuery: string): string[] {
+  const rawQuery = searchQuery.trim().toLowerCase();
+  if (!rawQuery) return [];
+  return Array.from(
+    new Set(
+      rawQuery
+        .split(/[\s,;]+/)
+        .map((t) => t.trim().replace(/^["'#]+|["']+$/g, ""))
+        .filter((t) => t.length >= 2)
+    )
+  );
+}
+
+/**
  * Builds a comprehensive lowercase search corpus spanning main narrative text,
  * AI summaries, mood tags, dynamic titles, timestamps, and all structured
  * fields across every journal category module.
  */
 export function buildEntrySearchCorpus(entry: JournalEntry): string {
+  const displayTitle = getEntryDisplayTitle(entry);
   const segments: Array<string | number | undefined | null> = [
+    displayTitle,
     entry.category,
     entry.sentiment,
     entry.content,
@@ -75,21 +141,6 @@ export function buildEntrySearchCorpus(entry: JournalEntry): string {
         })
       );
     }
-  }
-
-  // Dynamic card titles rendered on EntryCard
-  if (entry.category === "Dream" && entry.dreamDetails?.title) {
-    segments.push(`Dream: ${entry.dreamDetails.title}`);
-  } else if (entry.category === "SWOT" && entry.swotDetails?.objective) {
-    segments.push(`Strategic SWOT: ${entry.swotDetails.objective}`);
-  } else if (entry.category === "Decision" && entry.decisionDetails?.decisionTitle) {
-    segments.push(`Decision: ${entry.decisionDetails.decisionTitle}`);
-  } else if (entry.category === "Calling") {
-    segments.push("Present vs Past Calling Analysis");
-  } else if (entry.category === "Habit" && entry.habitDetails?.habitName) {
-    segments.push(`Habit Loop: ${entry.habitDetails.habitName}`);
-  } else if (entry.category === "Gratitude") {
-    segments.push("Gratitude Reflection Log");
   }
 
   // Mood tags (both with '#' and bare word)
@@ -276,17 +327,128 @@ export function extractAvailableTags(
  * - Exact sentiment match (when not 'ALL')
  * - Multi-tag OR matching across selected mood tags (matches explicit mood tags or tag mentions)
  */
-export function sortEntriesWithFavoritesFirst(entries: JournalEntry[]): JournalEntry[] {
-  const starred: JournalEntry[] = [];
+function getTimestampMs(timestamp: string): number {
+  if (!timestamp) return 0;
+  const trimmed = timestamp.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : 0;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!haystack || !needle) return 0;
+  let count = 0;
+  let idx = 0;
+  while ((idx = haystack.indexOf(needle, idx)) !== -1) {
+    count += 1;
+    idx += needle.length;
+    if (count >= 10) break;
+  }
+  return count;
+}
+
+function hasWholeWordMatch(haystack: string, token: string): boolean {
+  if (!haystack || !token) return false;
+  const regex = new RegExp(`(?:^|[^a-z0-9])${escapeRegexLiteral(token)}(?:$|[^a-z0-9])`, "i");
+  return regex.test(haystack);
+}
+
+/**
+ * Scores a journal entry against a search query by weighting exact phrase matches,
+ * title matches, mood tags, summary, narrative content, and term frequency.
+ */
+export function computeSearchRelevanceScore(
+  entry: JournalEntry,
+  searchQuery: string,
+  precomputedCorpus?: string
+): number {
+  const rawQuery = searchQuery.trim().toLowerCase();
+  if (!rawQuery) return 0;
+
+  const titleLower = getEntryDisplayTitle(entry).toLowerCase();
+  const summaryLower = (entry.summary || "").toLowerCase();
+  const contentLower = (entry.content || "").toLowerCase();
+  const normalizedTags = (entry.moodTags || []).map(normalizeTag).filter(Boolean);
+  const corpusLower = (precomputedCorpus ?? buildEntrySearchCorpus(entry)).toLowerCase();
+
+  let score = 0;
+
+  // Exact full-phrase bonuses
+  if (rawQuery.length >= 2) {
+    if (titleLower.includes(rawQuery)) score += 60;
+    if (summaryLower.includes(rawQuery)) score += 40;
+    if (contentLower.includes(rawQuery)) score += 35;
+    if (corpusLower.includes(rawQuery)) score += 15;
+  }
+
+  const tokens = rawQuery
+    .split(/[\s,;]+/)
+    .map((t) => t.trim().replace(/^["'#]+|["']+$/g, ""))
+    .filter(Boolean);
+
+  for (const token of Array.from(new Set(tokens))) {
+    // Title weight
+    if (titleLower.includes(token)) {
+      score += hasWholeWordMatch(titleLower, token) ? 30 : 18;
+    }
+
+    // Mood tag weight
+    const asTag = `#${token}`;
+    if (normalizedTags.some((t) => t === asTag || t.slice(1) === token)) {
+      score += 25;
+    } else if (normalizedTags.some((t) => t.includes(token))) {
+      score += 14;
+    }
+
+    // Summary weight
+    if (summaryLower.includes(token)) {
+      score += hasWholeWordMatch(summaryLower, token) ? 20 : 12;
+    }
+
+    // Main content weight + term-frequency boost
+    if (contentLower.includes(token)) {
+      score += hasWholeWordMatch(contentLower, token) ? 16 : 10;
+      const freq = countOccurrences(contentLower, token);
+      score += Math.min(5, freq) * 3;
+    }
+
+    // Full indexed corpus (includes structured details) + term-frequency boost
+    if (corpusLower.includes(token)) {
+      score += hasWholeWordMatch(corpusLower, token) ? 8 : 4;
+      const corpusFreq = countOccurrences(corpusLower, token);
+      score += Math.min(5, corpusFreq) * 2;
+    }
+  }
+
+  return score;
+}
+
+export function sortEntriesWithFavoritesFirst(
+  entries: JournalEntry[],
+  sortOrder: EntrySortOrder = "newest"
+): JournalEntry[] {
+  const ordered = [...entries].sort((a, b) => {
+    const diff = getTimestampMs(a.timestamp) - getTimestampMs(b.timestamp);
+    return sortOrder === "oldest" ? diff : -diff;
+  });
+
+  const pinned: JournalEntry[] = [];
   const regular: JournalEntry[] = [];
-  for (const entry of entries) {
-    if (entry.favorite) {
-      starred.push(entry);
+  for (const entry of ordered) {
+    if (entry.readLater || entry.favorite) {
+      pinned.push(entry);
     } else {
       regular.push(entry);
     }
   }
-  return [...starred, ...regular];
+  return [...pinned, ...regular];
 }
 
 /**
@@ -320,15 +482,16 @@ export function parseLocalDateKey(dateKey: string): Date | null {
 }
 
 /**
- * Extracts a local YYYY-MM-DD calendar key from an ISO timestamp or date string.
+ * Extracts a local YYYY-MM-DD calendar key from an ISO timestamp, epoch ms string, or date string.
  */
 export function parseEntryLocalDateKey(timestamp: string): string | null {
   if (!timestamp) return null;
+  const trimmed = timestamp.trim();
   // If already a pure YYYY-MM-DD date string, preserve local calendar day directly
-  if (/^\d{4}-\d{2}-\d{2}$/.test(timestamp.trim())) {
-    return parseLocalDateKey(timestamp) ? timestamp.trim() : null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return parseLocalDateKey(trimmed) ? trimmed : null;
   }
-  const parsed = new Date(timestamp);
+  const parsed = /^\d+$/.test(trimmed) ? new Date(Number(trimmed)) : new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return toLocalDateKey(parsed);
 }
@@ -463,7 +626,10 @@ export function filterReflectionEntries(
     selectedCategory,
     selectedSentiment,
     favoritesOnly,
+    readLaterOnly,
+    unreadOnly,
     dateRange,
+    sortOrder = "newest",
   } = criteria;
 
   const rawQuery = searchQuery.trim().toLowerCase();
@@ -478,6 +644,14 @@ export function filterReflectionEntries(
 
   const filtered = entries.filter((entry) => {
     if (favoritesOnly && !entry.favorite) {
+      return false;
+    }
+
+    if (readLaterOnly && !entry.readLater) {
+      return false;
+    }
+
+    if (unreadOnly && entry.isRead === true) {
       return false;
     }
 
@@ -535,7 +709,26 @@ export function filterReflectionEntries(
     return true;
   });
 
-  return sortEntriesWithFavoritesFirst(filtered);
+  if (sortOrder === "relevant" && rawQuery.length > 0) {
+    const scored = filtered.map((entry) => ({
+      entry,
+      score: computeSearchRelevanceScore(
+        entry,
+        rawQuery,
+        corpusById.get(entry.id)
+      ),
+      ts: getTimestampMs(entry.timestamp),
+    }));
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.ts - a.ts;
+    });
+
+    return scored.map((item) => item.entry);
+  }
+
+  return sortEntriesWithFavoritesFirst(filtered, sortOrder);
 }
 
 export interface EntryMatchSnippet {
@@ -561,11 +754,15 @@ export function extractEntryMatchSnippet(
 
   if (tokens.length === 0) return null;
 
-  // Ordered candidate text blocks (prioritize primary written narrative content first)
+  // Ordered candidate text blocks (prioritize primary written narrative content, then entry details, then summary)
   const candidates: Array<string | undefined | null> = [
     entry.content,
     entry.dreamDetails?.meaningReflection,
     entry.dreamDetails?.symbols,
+    entry.dreamDetails?.peopleOrAnimals,
+    entry.dreamDetails?.places,
+    entry.dreamDetails?.otherEmotion,
+    entry.dreamDetails?.realityCheckUsed,
     entry.dreamDetails?.title,
     entry.gratitudeDetails?.gratefulFor,
     entry.gratitudeDetails?.smallWin,
@@ -576,13 +773,35 @@ export function extractEntryMatchSnippet(
     ...(entry.swotDetails?.weaknesses || []),
     ...(entry.swotDetails?.opportunities || []),
     ...(entry.swotDetails?.threats || []),
+    ...(entry.swotDetails?.actionPlan || []).flatMap((row) => [row.problem, row.action, row.deadline]),
     entry.callingDetails?.purpose,
     entry.callingDetails?.callingSignals,
     entry.callingDetails?.nextStep,
+    ...(entry.callingDetails?.identityComparison || []).flatMap((row) => [
+      row.area,
+      row.pastSelf,
+      row.presentSelf,
+      row.futureDirection,
+    ]),
+    ...(entry.callingDetails?.reflectionQuestions || []).flatMap((qa) => [qa.question, qa.answer]),
     entry.decisionDetails?.decisionTitle,
     entry.decisionDetails?.finalReflection,
+    ...(entry.decisionDetails?.optionsComparison || []).flatMap((opt) => [
+      opt.option,
+      opt.benefits,
+      opt.risks,
+      opt.longTermImpact,
+      opt.emotionalFeeling,
+    ]),
+    ...(entry.decisionDetails?.decisionHeatmap || []).map((f) => f.factor),
     entry.habitDetails?.habitName,
     entry.habitDetails?.insight,
+    ...(entry.habitDetails?.triggerAnalysis || []).flatMap((row) => [
+      row.trigger,
+      row.emotion,
+      row.actionTaken,
+      row.result,
+    ]),
     entry.summary,
   ];
 
@@ -617,4 +836,142 @@ export function extractEntryMatchSnippet(
 
   return null;
 }
+
+export interface MoodTagDistributionItem {
+  tag: string;
+  count: number;
+  mentionSharePct: number;
+  entrySharePct: number;
+  barWidthPct: number;
+  positive: number;
+  neutral: number;
+  negative: number;
+  dominantSentiment: "positive" | "neutral" | "negative";
+}
+
+export interface MoodTagDistributionSummary {
+  visibleEntryCount: number;
+  taggedEntryCount: number;
+  untaggedEntryCount: number;
+  uniqueTagCount: number;
+  totalTagMentions: number;
+  topTag: string | null;
+  items: MoodTagDistributionItem[];
+  otherMentions: number;
+  otherSharePct: number;
+}
+
+/**
+ * Computes mood tag frequency, share percentages, and per-tag sentiment breakdown
+ * for the currently visible list of journal entries.
+ */
+export function computeVisibleMoodTagDistribution(
+  entries: JournalEntry[],
+  topLimit?: number
+): MoodTagDistributionSummary {
+  const visibleEntryCount = entries.length;
+  if (visibleEntryCount === 0) {
+    return {
+      visibleEntryCount: 0,
+      taggedEntryCount: 0,
+      untaggedEntryCount: 0,
+      uniqueTagCount: 0,
+      totalTagMentions: 0,
+      topTag: null,
+      items: [],
+      otherMentions: 0,
+      otherSharePct: 0,
+    };
+  }
+
+  const buckets = new Map<
+    string,
+    { count: number; positive: number; neutral: number; negative: number }
+  >();
+  let taggedEntryCount = 0;
+
+  for (const entry of entries) {
+    const rawTags = entry.moodTags || [];
+    const seenInEntry = new Set<string>();
+    for (const rawTag of rawTags) {
+      const normalized = normalizeTag(rawTag);
+      if (!normalized || normalized.replace(/^#+/, "").length === 0) continue;
+      seenInEntry.add(normalized);
+    }
+
+    if (seenInEntry.size === 0) continue;
+    taggedEntryCount += 1;
+
+    const sentiment = entry.sentiment || "neutral";
+    for (const tag of seenInEntry) {
+      let bucket = buckets.get(tag);
+      if (!bucket) {
+        bucket = { count: 0, positive: 0, neutral: 0, negative: 0 };
+        buckets.set(tag, bucket);
+      }
+      bucket.count += 1;
+      if (sentiment === "positive") bucket.positive += 1;
+      else if (sentiment === "negative") bucket.negative += 1;
+      else bucket.neutral += 1;
+    }
+  }
+
+  const untaggedEntryCount = visibleEntryCount - taggedEntryCount;
+  const sortedEntries = Array.from(buckets.entries()).sort((a, b) => {
+    if (b[1].count !== a[1].count) return b[1].count - a[1].count;
+    return a[0].localeCompare(b[0]);
+  });
+
+  const uniqueTagCount = sortedEntries.length;
+  const totalTagMentions = sortedEntries.reduce((sum, [, b]) => sum + b.count, 0);
+  const maxCount = sortedEntries[0]?.[1].count ?? 0;
+
+  const limit =
+    typeof topLimit === "number" && topLimit > 0
+      ? Math.min(topLimit, sortedEntries.length)
+      : sortedEntries.length;
+
+  const items: MoodTagDistributionItem[] = sortedEntries
+    .slice(0, limit)
+    .map(([tag, b]) => {
+      let dominantSentiment: "positive" | "neutral" | "negative" = "neutral";
+      if (b.positive > b.neutral && b.positive > b.negative) {
+        dominantSentiment = "positive";
+      } else if (b.negative > b.neutral && b.negative > b.positive) {
+        dominantSentiment = "negative";
+      }
+
+      return {
+        tag,
+        count: b.count,
+        mentionSharePct:
+          totalTagMentions > 0 ? Math.round((b.count / totalTagMentions) * 100) : 0,
+        entrySharePct:
+          visibleEntryCount > 0 ? Math.round((b.count / visibleEntryCount) * 100) : 0,
+        barWidthPct: maxCount > 0 ? Math.round((b.count / maxCount) * 100) : 0,
+        positive: b.positive,
+        neutral: b.neutral,
+        negative: b.negative,
+        dominantSentiment,
+      };
+    });
+
+  const otherMentions = sortedEntries
+    .slice(limit)
+    .reduce((sum, [, b]) => sum + b.count, 0);
+
+  return {
+    visibleEntryCount,
+    taggedEntryCount,
+    untaggedEntryCount,
+    uniqueTagCount,
+    totalTagMentions,
+    topTag: items[0]?.tag ?? null,
+    items,
+    otherMentions,
+    otherSharePct:
+      totalTagMentions > 0 ? Math.round((otherMentions / totalTagMentions) * 100) : 0,
+  };
+}
+
 

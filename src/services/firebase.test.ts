@@ -7,14 +7,20 @@ import {
   handleFirestoreError,
   handleWebSocketCloseEvent,
   isCloudOfflineError,
+  isFirestoreHealthy,
+  isFirestoreInternalAssertionError,
   isNetworkOrOfflineError,
   isWebSocketCloseError,
   isWebSocketOpen,
+  markFirestoreAssertionTripped,
+  resetFirestoreHealthForTest,
+  subscribeFirestoreAssertionFailure,
 } from "./firebase";
 
 describe("Firebase offline, WebSocket, & permission error classification", () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>).__FIREBASE_DEBUG__;
+    resetFirestoreHealthForTest();
     vi.restoreAllMocks();
   });
 
@@ -168,5 +174,44 @@ describe("Firebase offline, WebSocket, & permission error classification", () =>
     expect(parsed.operationType).toBe("get");
     expect(parsed.path).toBe("users/test-uid");
     expect(parsed).toHaveProperty("authInfo");
+  });
+
+  it("detects and contains Firestore internal assertion failures (ca9 / b815) as safe offline fallback", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ca9Err = new Error(
+      'FIRESTORE (12.17.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: ca9) CONTEXT: {"M":-1,"targetId":1006}'
+    );
+    const b815Err = new Error(
+      'FIRESTORE (12.17.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: b815)'
+    );
+    const permErr = Object.assign(
+      new Error("Missing or insufficient permissions."),
+      { code: "permission-denied" }
+    );
+
+    expect(isFirestoreInternalAssertionError(ca9Err)).toBe(true);
+    expect(isFirestoreInternalAssertionError(b815Err)).toBe(true);
+    expect(isFirestoreInternalAssertionError(permErr)).toBe(false);
+    expect(isFirestoreHealthy()).toBe(true);
+
+    const onTripped = vi.fn();
+    const unsub = subscribeFirestoreAssertionFailure(onTripped);
+
+    expect(() =>
+      handleFirestoreError(ca9Err, OperationType.LIST, "users/test-uid/entries")
+    ).toThrow(CloudOfflineError);
+
+    expect(isFirestoreHealthy()).toBe(false);
+    expect(getFirebaseConnectionState()).toBe("offline");
+    expect(onTripped).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Subsequent assertion trips stay silent (no console spam)
+    markFirestoreAssertionTripped(b815Err);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(onTripped).toHaveBeenCalledTimes(1);
+    unsub();
   });
 });

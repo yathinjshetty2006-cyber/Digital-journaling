@@ -1,7 +1,26 @@
 import { useState, useMemo } from "react";
-import { JournalEntry } from "../types";
-import { extractEntryMatchSnippet, normalizeTag } from "../entrySearch";
-import { estimateEntryReadingTime, formatRelativeTimestamp, hasGeneratedSummary } from "../utils";
+import { JournalAudioNote, JournalEntry, ReadingSpeed } from "../types";
+import EntryAudioNote from "./EntryAudioNote";
+import {
+  extractEntryMatchSnippet,
+  extractSearchTokens,
+  getEntryDisplayTitle,
+  normalizeTag,
+} from "../entrySearch";
+import {
+  CategoryDailyReadingGoalProgress,
+  DEFAULT_DAILY_READING_GOAL_MINUTES,
+  buildEntryShareMailtoHref,
+  calculateReadingTimeProgress,
+  computeCategoryDailyReadingGoalProgress,
+  estimateEntryReadingTime,
+  formatRelativeTimestamp,
+  getCircularProgressGeometry,
+  getReadingSpeedWpm,
+  hasGeneratedSummary,
+} from "../utils";
+import { downloadSingleEntryJson } from "../csvExport";
+import { downloadSingleEntryPdf, readPersistedPdfStyleOptions } from "../pdfExport";
 import { 
   ChevronDown, 
   ChevronUp, 
@@ -14,15 +33,24 @@ import {
   Clock,
   Compass,
   FileCheck,
+  FileDown,
+  FileJson,
   Check,
   Printer,
   Search,
+  Share2,
+  Mic,
   TrendingUp,
   TrendingDown,
   Minus,
   Maximize2,
   Star,
-  Loader2
+  Bookmark,
+  BookmarkCheck,
+  CheckCircle2,
+  CircleDot,
+  Loader2,
+  Palette
 } from "lucide-react";
 
 interface EntryCardProps {
@@ -30,12 +58,23 @@ interface EntryCardProps {
   onDelete: (id: string) => void;
   onDuplicate: (entry: JournalEntry) => void;
   onToggleFavorite?: (id: string) => void;
+  onToggleReadLater?: (id: string) => void;
+  onToggleReadStatus?: (id: string) => void;
+  onSaveAudioNote?: (
+    id: string,
+    audioNote: JournalAudioNote | undefined
+  ) => Promise<void> | void;
+  onPrint?: (entry: JournalEntry) => void;
   onGenerateSummary?: (entry: JournalEntry) => Promise<void> | void;
   onOpenFullScreen?: (entry: JournalEntry) => void;
   selectedTags?: string[];
   onToggleTag?: (tag: string) => void;
   searchQuery?: string;
   nowMs?: number;
+  readingProgress?: number;
+  readingSpeed?: ReadingSpeed;
+  categoryDailyReadingGoal?: CategoryDailyReadingGoalProgress;
+  onExportDesign?: (entry: JournalEntry) => void;
 }
 
 function renderHighlightedText(text: string, tokens: string[]) {
@@ -65,22 +104,53 @@ export default function EntryCard({
   onDelete,
   onDuplicate,
   onToggleFavorite,
+  onToggleReadLater,
+  onToggleReadStatus,
+  onSaveAudioNote,
+  onPrint,
   onGenerateSummary,
   onOpenFullScreen,
   selectedTags = [],
   onToggleTag,
   searchQuery = "",
   nowMs,
+  readingProgress,
+  readingSpeed = "average",
+  categoryDailyReadingGoal,
+  onExportDesign,
 }: EntryCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [copiedRaw, setCopiedRaw] = useState(false);
+  const [downloadedJson, setDownloadedJson] = useState(false);
+  const [downloadedPdf, setDownloadedPdf] = useState(false);
+  const [recordAudioTrigger, setRecordAudioTrigger] = useState(0);
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const entryHasSummary = hasGeneratedSummary(entry.summary);
 
+  const handleDownloadJson = () => {
+    downloadSingleEntryJson(entry);
+    setDownloadedJson(true);
+    window.setTimeout(() => setDownloadedJson(false), 1800);
+  };
+
+  const handleExportPdf = () => {
+    downloadSingleEntryPdf(entry, {
+      readingSpeed,
+      style: readPersistedPdfStyleOptions(),
+    });
+    setDownloadedPdf(true);
+    window.setTimeout(() => setDownloadedPdf(false), 1800);
+  };
+
   const matchSnippet = useMemo(
     () => extractEntryMatchSnippet(entry, searchQuery),
     [entry, searchQuery]
+  );
+  const displayTitle = useMemo(() => getEntryDisplayTitle(entry), [entry]);
+  const searchTokens = useMemo(
+    () => extractSearchTokens(searchQuery),
+    [searchQuery]
   );
 
   const formattedDate = new Date(entry.timestamp).toLocaleDateString("en-US", {
@@ -93,7 +163,44 @@ export default function EntryCard({
   });
 
   const relativeTimestamp = formatRelativeTimestamp(entry.timestamp, nowMs);
-  const readingTime = useMemo(() => estimateEntryReadingTime(entry), [entry]);
+  const readingTime = useMemo(
+    () => estimateEntryReadingTime(entry, readingSpeed),
+    [entry, readingSpeed]
+  );
+  const readingSpeedWpm = getReadingSpeedWpm(readingSpeed);
+  const readingTimeProgress = useMemo(
+    () => calculateReadingTimeProgress(entry, readingProgress, readingSpeed),
+    [entry, readingProgress, readingSpeed]
+  );
+  const progressPercent = readingTimeProgress.progressPercent;
+  const circularProgress = useMemo(
+    () => getCircularProgressGeometry(progressPercent, 44, 3.5),
+    [progressPercent]
+  );
+  const resolvedCategoryDailyGoal = useMemo(
+    () =>
+      categoryDailyReadingGoal ??
+      computeCategoryDailyReadingGoalProgress(
+        [entry],
+        entry.category,
+        DEFAULT_DAILY_READING_GOAL_MINUTES,
+        {
+          readingProgressById: { [entry.id]: progressPercent },
+          readingSpeed,
+        }
+      ),
+    [categoryDailyReadingGoal, entry, progressPercent, readingSpeed]
+  );
+  const categoryDailyRing = useMemo(
+    () =>
+      getCircularProgressGeometry(
+        resolvedCategoryDailyGoal.percentComplete,
+        16,
+        2.2
+      ),
+    [resolvedCategoryDailyGoal.percentComplete]
+  );
+  const shareMailtoHref = useMemo(() => buildEntryShareMailtoHref(entry), [entry]);
 
   // Export utility for exporting to Notion or direct printing
   const copyNotionStyle = () => {
@@ -170,6 +277,8 @@ export default function EntryCard({
     <div 
       id={`entry-node-${entry.id}`}
       data-sentiment={normalizedSentiment}
+      data-read-later={entry.readLater ? "true" : "false"}
+      data-is-read={entry.isRead ? "true" : "false"}
       role={onOpenFullScreen ? "button" : undefined}
       tabIndex={onOpenFullScreen ? 0 : undefined}
       aria-label={onOpenFullScreen ? `Open ${entry.category} reflection entry in full screen` : undefined}
@@ -181,7 +290,7 @@ export default function EntryCard({
           onOpenFullScreen(entry);
         }
       }}
-      className={`group relative overflow-hidden bg-white dark:bg-[#0E1017] rounded-3xl p-5 border shadow-xs hover:shadow-md transition-all text-left space-y-4 ${sentimentConfig.cardBorder} ${entry.favorite ? "ring-1 ring-amber-400/45 dark:ring-amber-500/35" : ""} ${onOpenFullScreen ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40" : ""}`}
+      className={`group relative overflow-hidden bg-white dark:bg-[#0E1017] rounded-3xl p-5 border shadow-xs hover:shadow-md transition-all text-left space-y-4 ${sentimentConfig.cardBorder} ${entry.favorite ? "ring-1 ring-amber-400/45 dark:ring-amber-500/35" : ""} ${entry.readLater ? "ring-1 ring-indigo-500/45 dark:ring-indigo-400/40" : ""} ${onOpenFullScreen ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40" : ""}`}
     >
       {/* Top Color-Coded Sentiment Accent Strip */}
       <div
@@ -217,20 +326,63 @@ export default function EntryCard({
                 <span>PINNED</span>
               </span>
             )}
+            {entry.readLater && (
+              <span
+                data-testid="entry-read-later-badge"
+                data-preserve-sentiment="true"
+                title="Saved to Read Later"
+                aria-label="Marked as Read Later"
+                className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md border bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200/90 dark:border-indigo-700/70 whitespace-nowrap shrink-0"
+              >
+                <BookmarkCheck className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+                <span>Read Later</span>
+              </span>
+            )}
+            <span
+              data-testid="entry-read-status-badge"
+              data-preserve-sentiment="true"
+              title={entry.isRead ? "Marked as read" : "Unread reflection entry"}
+              aria-label={entry.isRead ? "Status: Read" : "Status: Unread"}
+              className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 ${
+                entry.isRead
+                  ? "bg-emerald-50/80 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border-emerald-200/90 dark:border-emerald-800/60"
+                  : "bg-sky-50 dark:bg-sky-950/45 text-sky-700 dark:text-sky-300 border-sky-200/90 dark:border-sky-700/70"
+              }`}
+            >
+              {entry.isRead ? (
+                <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <CircleDot className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+              )}
+              <span>{entry.isRead ? "Read" : "Unread"}</span>
+            </span>
           </div>
 
-          {/* Dream/Decision dynamic titles */}
-          <h3 className="text-sm font-bold text-neutral-800 dark:text-neutral-100 line-clamp-1">
-            {entry.category === "Dream" && entry.dreamDetails?.title && `Dream: ${entry.dreamDetails.title}`}
-            {entry.category === "SWOT" && entry.swotDetails?.objective && `Strategic SWOT: ${entry.swotDetails.objective}`}
-            {entry.category === "Decision" && entry.decisionDetails?.decisionTitle && `Decision: ${entry.decisionDetails.decisionTitle}`}
-            {entry.category === "Calling" && `Present vs Past Calling Analysis`}
-            {entry.category === "Habit" && entry.habitDetails?.habitName && `Habit Loop: ${entry.habitDetails.habitName}`}
-            {entry.category === "Gratitude" && `Gratitude Reflection Log`}
+          {/* Dream/Decision dynamic titles with real-time search highlighting & Read Later icon */}
+          <h3
+            data-testid="entry-card-title"
+            className="text-sm font-bold text-neutral-800 dark:text-neutral-100 flex items-center gap-1.5 min-w-0"
+          >
+            {entry.readLater && (
+              <Bookmark
+                data-testid="entry-read-later-icon"
+                data-preserve-sentiment="true"
+                aria-hidden="true"
+                className="w-3.5 h-3.5 shrink-0 fill-indigo-500 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400"
+              />
+            )}
+            <span className="truncate">
+              {searchTokens.length > 0
+                ? renderHighlightedText(displayTitle, searchTokens)
+                : displayTitle}
+            </span>
           </h3>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400 dark:text-neutral-500">
-            <Calendar className="w-3 h-3 shrink-0" />
+          <div
+            data-testid="entry-metadata-line"
+            className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-neutral-400 dark:text-neutral-500"
+          >
+            <Calendar className="w-3 h-3 shrink-0" aria-hidden="true" />
             {relativeTimestamp && (
               <>
                 <time
@@ -248,17 +400,111 @@ export default function EntryCard({
             <span aria-hidden="true">·</span>
             <span
               data-testid="entry-reading-time"
-              title={`Estimated reading time: ${readingTime.label} (${readingTime.wordCount} ${readingTime.wordCount === 1 ? "word" : "words"})`}
-              className="inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap shrink-0 text-neutral-500 dark:text-neutral-400"
+              aria-label={`Estimated reading time: ${readingTime.label}. ${entry.category} daily reading goal: ${resolvedCategoryDailyGoal.percentComplete}% (${resolvedCategoryDailyGoal.completedMinutesDisplay} of ${resolvedCategoryDailyGoal.targetMinutes} min today)`}
+              title={`Estimated reading time: ${readingTime.label} (${readingTime.wordCount} ${readingTime.wordCount === 1 ? "word" : "words"} at ${readingSpeedWpm} WPM · ${readingSpeed} pace)`}
+              className="inline-flex items-center gap-1 font-mono tabular-nums text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0"
             >
-              <Clock className="w-2.5 h-2.5 shrink-0 opacity-80" aria-hidden="true" />
+              <Clock className="w-3 h-3 shrink-0 text-emerald-600/80 dark:text-emerald-400/80" aria-hidden="true" />
               <span>{readingTime.label}</span>
+              <span
+                data-testid="entry-category-daily-reading-ring"
+                data-preserve-sentiment="true"
+                title={`${entry.category} daily reading goal: ${resolvedCategoryDailyGoal.completedMinutesDisplay} / ${resolvedCategoryDailyGoal.targetMinutes} min read today (${resolvedCategoryDailyGoal.percentComplete}%)`}
+                aria-label={`${entry.category} daily reading goal: ${resolvedCategoryDailyGoal.percentComplete}% complete`}
+                className="inline-flex items-center gap-1 ml-0.5 pl-1.5 border-l border-gray-200/80 dark:border-neutral-800"
+              >
+                <svg
+                  width={categoryDailyRing.size}
+                  height={categoryDailyRing.size}
+                  viewBox={`0 0 ${categoryDailyRing.size} ${categoryDailyRing.size}`}
+                  aria-hidden="true"
+                  className="-rotate-90 block shrink-0"
+                >
+                  <circle
+                    cx={categoryDailyRing.center}
+                    cy={categoryDailyRing.center}
+                    r={categoryDailyRing.radius}
+                    strokeWidth={categoryDailyRing.strokeWidth}
+                    fill="transparent"
+                    stroke="currentColor"
+                    className="text-gray-200 dark:text-neutral-800"
+                  />
+                  <circle
+                    data-testid="entry-category-daily-reading-ring-arc"
+                    data-preserve-sentiment="true"
+                    cx={categoryDailyRing.center}
+                    cy={categoryDailyRing.center}
+                    r={categoryDailyRing.radius}
+                    strokeWidth={categoryDailyRing.strokeWidth}
+                    fill="transparent"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeDasharray={categoryDailyRing.circumference}
+                    strokeDashoffset={categoryDailyRing.strokeDashoffset}
+                    className={`transition-[stroke-dashoffset] duration-200 ease-out motion-reduce:transition-none ${
+                      resolvedCategoryDailyGoal.isGoalMet ||
+                      resolvedCategoryDailyGoal.percentComplete >= 100
+                        ? "text-emerald-500 dark:text-emerald-400"
+                        : resolvedCategoryDailyGoal.percentComplete > 0
+                          ? "text-indigo-500 dark:text-indigo-400"
+                          : "text-neutral-300 dark:text-neutral-700"
+                    }`}
+                  />
+                </svg>
+                <span
+                  data-testid="entry-category-daily-reading-percent"
+                  className={`text-[10px] font-mono tabular-nums font-semibold ${
+                    resolvedCategoryDailyGoal.isGoalMet ||
+                    resolvedCategoryDailyGoal.percentComplete >= 100
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : resolvedCategoryDailyGoal.percentComplete > 0
+                        ? "text-indigo-600 dark:text-indigo-400"
+                        : "text-neutral-400 dark:text-neutral-500"
+                  }`}
+                >
+                  {resolvedCategoryDailyGoal.percentComplete}%
+                </span>
+              </span>
             </span>
           </div>
         </div>
 
         {/* Expansion / Option icons */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-0.5 shrink-0 max-w-[165px] sm:max-w-[195px]">
+          {onToggleReadLater && (
+            <button
+              type="button"
+              data-testid="entry-read-later-button"
+              data-preserve-sentiment="true"
+              aria-pressed={Boolean(entry.readLater)}
+              aria-label={
+                entry.readLater
+                  ? "Remove reflection entry from Read Later"
+                  : "Bookmark reflection entry for Read Later"
+              }
+              title={
+                entry.readLater
+                  ? "Remove from Read Later"
+                  : "Bookmark for Read Later (pins to top)"
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleReadLater(entry.id);
+              }}
+              className={`p-2 rounded-xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 ${
+                entry.readLater
+                  ? "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/35 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/55"
+                  : "text-neutral-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/50 dark:hover:bg-neutral-900"
+              }`}
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 transition-transform ${
+                  entry.readLater ? "fill-indigo-500 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400 scale-105" : ""
+                }`}
+              />
+            </button>
+          )}
+
           {onToggleFavorite && (
             <button
               type="button"
@@ -320,6 +566,22 @@ export default function EntryCard({
             {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-500 animate-bounce" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
 
+          {onPrint && (
+            <button
+              type="button"
+              data-testid="entry-print-button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPrint(entry);
+              }}
+              className="p-2 text-neutral-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-gray-50 dark:hover:bg-neutral-900 rounded-xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              title="Print Journal Entry"
+              aria-label="Print Journal Entry"
+            >
+              <Printer className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <button 
             type="button"
             onClick={(e) => {
@@ -366,7 +628,7 @@ export default function EntryCard({
         >
           <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           <p className="privacy-sensitive text-neutral-700 dark:text-neutral-350 italic leading-relaxed">
-            "{matchSnippet ? renderHighlightedText(entry.summary, matchSnippet.tokens) : entry.summary}"
+            "{searchTokens.length > 0 ? renderHighlightedText(entry.summary, searchTokens) : entry.summary}"
           </p>
         </div>
       ) : onGenerateSummary ? (
@@ -424,10 +686,11 @@ export default function EntryCard({
         </div>
       ) : null}
 
-      {/* Full-Text Content Match Preview (shown when search query matches content/fields beyond summary) */}
+      {/* Full-Text Content Match Preview (shown when search query matches content/fields beyond title or summary) */}
       {matchSnippet &&
         !isExpanded &&
-        matchSnippet.text !== entry.summary?.replace(/\s+/g, " ").trim() && (
+        matchSnippet.text !== entry.summary?.replace(/\s+/g, " ").trim() &&
+        !displayTitle.includes(matchSnippet.text) && (
         <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-gray-50/90 dark:bg-neutral-900/70 border border-gray-100 dark:border-neutral-800/80 text-[11px] text-neutral-600 dark:text-neutral-300">
           <Search className="w-3 h-3 text-emerald-500 shrink-0 mt-0.5" />
           <p className="privacy-sensitive leading-snug font-serif">
@@ -466,7 +729,11 @@ export default function EntryCard({
                   }`}
                 >
                   {isSelected && <Check className="w-2.5 h-2.5 stroke-[3] shrink-0" aria-hidden="true" />}
-                  <span>{canonical}</span>
+                  <span>
+                    {searchTokens.length > 0
+                      ? renderHighlightedText(canonical, searchTokens)
+                      : canonical}
+                  </span>
                 </button>
               );
             }
@@ -476,12 +743,288 @@ export default function EntryCard({
                 key={tag}
                 className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono whitespace-nowrap shrink-0"
               >
-                {canonical}
+                {searchTokens.length > 0
+                  ? renderHighlightedText(canonical, searchTokens)
+                  : canonical}
               </span>
             );
           })}
         </div>
       )}
+
+      {/* Voice Reflection Audio Note (MediaDevices recording & playback) */}
+      {onSaveAudioNote && (
+        <EntryAudioNote
+          entryId={entry.id}
+          audioNote={entry.audioNote}
+          onSaveAudioNote={onSaveAudioNote}
+          recordTrigger={recordAudioTrigger}
+        />
+      )}
+
+      {/* Circular & Linear Reading Time Progress Tracker (updates as user scrolls or marks read) */}
+      <div
+        data-testid="entry-reading-progress"
+        data-preserve-sentiment="true"
+        className="flex items-center gap-3 pt-0.5"
+      >
+        <div
+          data-testid="entry-circular-reading-progress"
+          data-preserve-sentiment="true"
+          title={`${progressPercent}% read (${readingTimeProgress.readWords} of ${readingTimeProgress.wordCount} ${readingTimeProgress.wordCount === 1 ? "word" : "words"} · ${readingTimeProgress.statusLabel} at ${readingSpeedWpm} WPM)`}
+          className="relative w-11 h-11 shrink-0 flex items-center justify-center"
+        >
+          <svg
+            width={circularProgress.size}
+            height={circularProgress.size}
+            viewBox={`0 0 ${circularProgress.size} ${circularProgress.size}`}
+            aria-hidden="true"
+            className="-rotate-90 block"
+          >
+            <circle
+              cx={circularProgress.center}
+              cy={circularProgress.center}
+              r={circularProgress.radius}
+              strokeWidth={circularProgress.strokeWidth}
+              fill="transparent"
+              stroke="currentColor"
+              className="text-gray-100 dark:text-neutral-800/95"
+            />
+            <circle
+              data-testid="entry-circular-progress-arc"
+              data-preserve-sentiment="true"
+              cx={circularProgress.center}
+              cy={circularProgress.center}
+              r={circularProgress.radius}
+              strokeWidth={circularProgress.strokeWidth}
+              fill="transparent"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeDasharray={circularProgress.circumference}
+              strokeDashoffset={circularProgress.strokeDashoffset}
+              className={`transition-[stroke-dashoffset] duration-200 ease-out motion-reduce:transition-none ${
+                progressPercent >= 100
+                  ? "text-emerald-500 dark:text-emerald-400"
+                  : progressPercent > 0
+                    ? "text-sky-500 dark:text-sky-400"
+                    : "text-neutral-300 dark:text-neutral-700"
+              }`}
+            />
+          </svg>
+          <span
+            data-testid="entry-reading-progress-percent"
+            className={`absolute inset-0 flex items-center justify-center text-[10px] font-mono tabular-nums font-bold ${
+              progressPercent >= 100
+                ? "text-emerald-600 dark:text-emerald-400"
+                : progressPercent > 0
+                  ? "text-sky-600 dark:text-sky-400"
+                  : "text-neutral-400 dark:text-neutral-500"
+            }`}
+          >
+            {progressPercent}%
+          </span>
+        </div>
+
+        <div className="flex-1 min-w-0 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-medium text-neutral-600 dark:text-neutral-300 truncate">
+              Reading progress
+            </span>
+            <span
+              data-testid="entry-reading-time-progress"
+              className={`font-mono tabular-nums text-[10.5px] font-semibold whitespace-nowrap shrink-0 ${
+                progressPercent >= 100
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : progressPercent > 0
+                    ? "text-sky-600 dark:text-sky-400"
+                    : "text-neutral-500 dark:text-neutral-400"
+              }`}
+            >
+              {readingTimeProgress.remainingLabel}
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-valuenow={progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`Reading progress for ${displayTitle}: ${progressPercent}% (${readingTimeProgress.statusLabel})`}
+            data-testid="entry-reading-progress-track"
+            className="h-1.5 w-full rounded-full bg-gray-100 dark:bg-neutral-800/90 overflow-hidden"
+          >
+            <div
+              data-testid="entry-reading-progress-bar"
+              data-preserve-sentiment="true"
+              className={`h-full rounded-full transition-[width] duration-150 ease-out motion-reduce:transition-none ${
+                progressPercent >= 100
+                  ? "bg-emerald-500 dark:bg-emerald-400"
+                  : progressPercent > 0
+                    ? "bg-sky-500 dark:bg-sky-400"
+                    : "bg-transparent"
+              }`}
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-neutral-400 dark:text-neutral-500">
+            <span className="truncate">
+              {readingTimeProgress.readWords} / {readingTimeProgress.wordCount}{" "}
+              {readingTimeProgress.wordCount === 1 ? "word" : "words"}
+            </span>
+            <span className="whitespace-nowrap shrink-0">
+              {readingTimeProgress.totalLabel}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Compact Card Footer Bar with Details Toggle, Mark as Read, Add Audio Note, Share, & Download JSON */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100/80 dark:border-neutral-800/70">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsExpanded((prev) => !prev);
+          }}
+          className="text-[11px] font-medium text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          {isExpanded ? "Hide details" : "Show details"}
+        </button>
+
+        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          {onToggleReadStatus && (
+            <button
+              type="button"
+              data-testid="entry-mark-read-button"
+              data-preserve-sentiment="true"
+              aria-pressed={Boolean(entry.isRead)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleReadStatus(entry.id);
+              }}
+              title={entry.isRead ? "Mark this entry as unread" : "Mark this entry as read"}
+              aria-label={
+                entry.isRead
+                  ? `Mark ${displayTitle} as unread`
+                  : `Mark ${displayTitle} as read`
+              }
+              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
+                entry.isRead
+                  ? "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200/90 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50"
+                  : "bg-sky-50/80 dark:bg-sky-950/35 border-sky-200/90 dark:border-sky-800/70 text-sky-700 dark:text-sky-300 hover:bg-sky-100/70 dark:hover:bg-sky-950/55"
+              }`}
+            >
+              {entry.isRead ? (
+                <>
+                  <CircleDot className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>Mark as Unread</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                  <span>Mark as Read</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {onSaveAudioNote && !entry.audioNote && (
+            <button
+              type="button"
+              data-testid="entry-add-audio-button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRecordAudioTrigger((prev) => prev + 1);
+              }}
+              title="Record a short voice reflection attached to this entry"
+              aria-label={`Add Audio Note to ${displayTitle}`}
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-gray-200/80 dark:border-neutral-800 bg-gray-50/80 dark:bg-neutral-900 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            >
+              <Mic className="w-3 h-3 text-rose-500 dark:text-rose-400 shrink-0" aria-hidden="true" />
+              <span>Add Audio Note</span>
+            </button>
+          )}
+
+          <a
+            href={shareMailtoHref}
+            role="button"
+            data-testid="entry-share-button"
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+            title="Share summary and content via email"
+            aria-label={`Share ${displayTitle} via email`}
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-gray-200/80 dark:border-neutral-800 bg-gray-50/80 dark:bg-neutral-900 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+          >
+            <Share2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <span>Share</span>
+          </a>
+
+          <button
+            type="button"
+            data-testid="entry-download-json-button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDownloadJson();
+            }}
+            title="Export this journal entry's data as JSON"
+            aria-label={`Download JSON for ${displayTitle}`}
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-gray-200/80 dark:border-neutral-800 bg-gray-50/80 dark:bg-neutral-900 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+          >
+            {downloadedJson ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                <span className="text-emerald-700 dark:text-emerald-300">Downloaded</span>
+              </>
+            ) : (
+              <>
+                <FileJson className="w-3 h-3 text-amber-500/90 shrink-0" aria-hidden="true" />
+                <span>Download JSON</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="entry-export-pdf-button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleExportPdf();
+            }}
+            title="Export this journal reflection card as a formatted PDF document"
+            aria-label={`Export PDF for ${displayTitle}`}
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-gray-200/80 dark:border-neutral-800 bg-gray-50/80 dark:bg-neutral-900 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+          >
+            {downloadedPdf ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                <span className="text-emerald-700 dark:text-emerald-300">PDF Saved</span>
+              </>
+            ) : (
+              <>
+                <FileDown className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Export PDF</span>
+              </>
+            )}
+          </button>
+
+          {onExportDesign && (
+            <button
+              type="button"
+              data-testid="entry-export-design-button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onExportDesign(entry);
+              }}
+              title="Open Creative Export Studio (PDF, PNG, SVG, HTML, Canva)"
+              aria-label={`Export Design for ${displayTitle}`}
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-gray-200/80 dark:border-neutral-800 bg-gray-50/80 dark:bg-neutral-900 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:border-indigo-300 dark:hover:border-indigo-700 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+            >
+              <Palette className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <span>Export Design</span>
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Expanded Block (Gives full Visual layouts) */}
       {isExpanded && (

@@ -301,6 +301,36 @@ describe('Firestore Hardened Security Rules — Dirty Dozen Suite', () => {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        readLater: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        readLater: 'later',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        isRead: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        isRead: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        isRead: 'yes',
+        updatedAt: serverTimestamp(),
+      })
+    );
     await assertFails(
       updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
         summary: 'Overwritten existing summary',
@@ -329,5 +359,132 @@ describe('Firestore Hardened Security Rules — Dirty Dozen Suite', () => {
         updatedAt: serverTimestamp(),
       })
     );
+
+    // Verified owner can update bounded dailyWellnessGoal and dailyWellnessGoalFocus on profile
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice'), {
+        dailyWellnessGoal: 3,
+        dailyWellnessGoalFocus: 'Morning clarity and evening gratitude',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Rejects out-of-bounds or non-integer dailyWellnessGoal and oversized focus label
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice'), {
+        dailyWellnessGoal: 25,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice'), {
+        dailyWellnessGoal: 0,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice'), {
+        dailyWellnessGoal: '3',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice'), {
+        dailyWellnessGoal: 2,
+        dailyWellnessGoalFocus: 'x'.repeat(81),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Verified owner can attach and later remove a valid audioNote on their entry
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        audioNote: {
+          dataUrl: 'data:audio/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwH/////////',
+          mimeType: 'audio/webm',
+          durationSeconds: 12.5,
+          recordedAt: '2026-11-28T08:10:00.000Z',
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Rejects non-audio data URLs or out-of-range duration on audioNote
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        audioNote: {
+          dataUrl: 'data:text/html;base64,PHNjcmlwdD4=',
+          mimeType: 'audio/webm',
+          durationSeconds: 5,
+          recordedAt: '2026-11-28T08:10:00.000Z',
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'entry-existing'), {
+        audioNote: {
+          dataUrl: 'data:audio/webm;base64,AAAA',
+          mimeType: 'audio/webm',
+          durationSeconds: 300,
+          recordedAt: '2026-11-28T08:10:00.000Z',
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Verified owner can create and update a valid daily mood check-in
+    await assertSucceeds(
+      setDoc(doc(db, 'users', 'alice', 'moodCheckIns', '2026-12-15'), {
+        id: '2026-12-15',
+        userId: 'alice',
+        dateKey: '2026-12-15',
+        emotion: 'calm',
+        sentiment: 'positive',
+        intensity: 4,
+        note: 'Quiet morning start.',
+        recordedAt: '2026-12-15T08:00:00.000Z',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice', 'moodCheckIns', '2026-12-15'), {
+        emotion: 'energized',
+        sentiment: 'positive',
+        intensity: 5,
+        note: 'Great momentum after coffee.',
+        recordedAt: '2026-12-15T09:15:00.000Z',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(db, 'users', 'alice', 'moodCheckIns', '2026-12-16'), {
+        id: '2026-12-16',
+        userId: 'alice',
+        dateKey: '2026-12-16',
+        emotion: 'invalid_mood',
+        sentiment: 'positive',
+        intensity: 3,
+        recordedAt: '2026-12-16T08:00:00.000Z',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(db, 'users', 'alice', 'moodCheckIns', '2026-12-17'), {
+        id: '2026-12-17',
+        userId: 'alice',
+        dateKey: '2026-12-17',
+        emotion: 'calm',
+        sentiment: 'positive',
+        intensity: 9,
+        note: 'x'.repeat(161),
+        recordedAt: '2026-12-17T08:00:00.000Z',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
   });
 });
+
